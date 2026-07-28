@@ -108,6 +108,12 @@ TOOLS = [
         "enabled": True,
     },
     {
+        "name": "orchestrate_tool",
+        "path": "anet.AnetTools.orchestrate_tool",
+        "description": "Delegate a large multi-part sub-problem to an orchestration engine (decompose → DAG → multi-agent execute → synthesise) and return one result. Auto-injected into every agent; refuses inside an already-delegated task.",
+        "enabled": True,
+    },
+    {
         "name": "ask_user",
         "path": "anet.AnetTools.ask_user",
         "description": "Ask the user a clarifying question and wait for their answer. Use only when the task is genuinely ambiguous and guessing wrong would waste work.",

@@ -138,4 +138,13 @@ caching:
     # beta: 3             # max inbound edges to one node in one round
 
 orchestration:
-  engine: adaptorch
+  # Front door: which engine handles a turn.
+  #   solo      — one agent loop; delegates on demand (default)
+  #   adaptorch — 5-phase decompose/DAG/route/execute/synthesise as the entry gate
+  #   qweenbee  — LLM planner + temporal executor as the entry gate
+  engine: solo
+
+  # Which engine orchestrate_tool spins up when the agent decides a sub-problem
+  # is big enough to need multi-agent planning. Independent of `engine` above:
+  # solo up front + adaptorch for delegation is the intended pairing.
+  delegate_engine: adaptorch

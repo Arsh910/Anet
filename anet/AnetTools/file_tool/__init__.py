@@ -92,7 +92,12 @@ def _cap_read(text: str, path: str) -> tuple[str, dict]:
     if not reason:
         # No total-cap trip. If a long line was clamped, return the clamped text
         # (not the raw original) so the clamp holds; otherwise return text verbatim.
-        return (out, {"line_clamped": True}) if any_clamped else (text, {})
+        # `truncated` is set either way it fires: one flag means "you did not see
+        # all of this file", so a caller checking it can't miss the clamp case.
+        if any_clamped:
+            return out, {"truncated": True, "line_clamped": True,
+                         "total_lines": total, "lines_shown": total}
+        return text, {}
 
     shown = len(kept)
     note = (

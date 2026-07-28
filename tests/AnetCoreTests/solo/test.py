@@ -141,7 +141,7 @@ def test_solo_config_falls_back_to_manager():
         cfg = solo._solo_config()
     finally:
         cl.load = saved
-    assert cfg == {"model": "m2", "provider": "p2", "max_steps": 20}
+    assert cfg == {"model": "m2", "provider": "p2", "max_steps": solo._DEFAULT_MAX_STEPS}
 
 
 def test_solo_config_defaults_when_nothing_set():
@@ -152,7 +152,7 @@ def test_solo_config_defaults_when_nothing_set():
         cfg = solo._solo_config()
     finally:
         cl.load = saved
-    assert cfg == {"model": "gemini-2.5-flash", "provider": "openrouter", "max_steps": 20}
+    assert cfg == {"model": "gemini-2.5-flash", "provider": "openrouter", "max_steps": solo._DEFAULT_MAX_STEPS}
 
 
 # ── 3. run_turn happy path ────────────────────────────────────────────────────
@@ -292,13 +292,25 @@ def test_active_engine_accepts_solo():
         cl.load = saved
 
 
-def test_active_engine_unknown_falls_back_to_adaptorch():
+def test_active_engine_unknown_falls_back_to_solo():
     import anet.cli.app as app
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {"orchestration": {"engine": "bogus"}}
     try:
-        assert app._active_engine() == "adaptorch"
+        assert app._active_engine() == "solo"
+    finally:
+        cl.load = saved
+
+
+def test_active_engine_defaults_to_solo_when_unset():
+    """Solo is the front door: no orchestration block means solo, not adaptorch."""
+    import anet.cli.app as app
+    import anet.core.config_loader as cl
+    saved = cl.load
+    cl.load = lambda: {}
+    try:
+        assert app._active_engine() == "solo"
     finally:
         cl.load = saved
 

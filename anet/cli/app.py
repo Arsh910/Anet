@@ -1522,9 +1522,9 @@ async def _cmd_theme(arg: str) -> None:
 
 
 _ENGINES = [
+    ("solo",      "Solo       — main agent loop; delegates on demand (default)"),
     ("adaptorch", "AdaptOrch  — router (Algorithm 1) + fixed executors + synthesis dispatcher"),
     ("qweenbee",  "QweenBee   — LLM planner (temporal DAG) + temporal executor + skill bank"),
-    ("solo",      "Solo       — single generalist agent, no orchestration (lowest token cost)"),
 ]
 
 
@@ -1532,11 +1532,11 @@ def _active_engine() -> str:
     """orchestration.engine for the CURRENT pack — same resolution _make_engine uses."""
     try:
         from anet.core.config_loader import load
-        name = ((load() or {}).get("orchestration") or {}).get("engine", "adaptorch")
+        name = ((load() or {}).get("orchestration") or {}).get("engine", "solo")
         name = str(name).lower()
-        return name if name in ("adaptorch", "qweenbee", "solo") else "adaptorch"
+        return name if name in ("adaptorch", "qweenbee", "solo") else "solo"
     except Exception:
-        return "adaptorch"
+        return "solo"
 
 
 def _set_active_engine(name: str) -> bool:
@@ -2871,10 +2871,15 @@ async def main() -> None:
                 resolved = _expand_tools(agent, include_common=not agent.get("no_common", False))
                 agent["tools"] = [t for t in resolved if t in combined_tools]
 
-            # ── Configure spawn_tool with live agents + tools ─────────────────
+            # ── Configure the delegation tools with live agents + tools ───────
             try:
                 from anet.AnetTools.spawn_tool import configure as _cfg_spawn
                 _cfg_spawn(combined_tools, all_agents)
+            except Exception:
+                pass
+            try:
+                from anet.AnetTools.orchestrate_tool import configure as _cfg_orch
+                _cfg_orch(combined_tools, all_agents)
             except Exception:
                 pass
 
@@ -2888,15 +2893,21 @@ async def main() -> None:
             return all_agents, combined_tools, manager_tools, len(ex_agents)
 
         def _make_engine(agents, tools, manager_tools):
-            """Build the orchestration engine, selected by orchestration.engine in
-            anet.config.yaml: 'adaptorch' (default, the task-adaptive 5-phase
-            pipeline), 'qweenbee' (the A/B fork under anet.QweenBee), or 'solo'
-            (single generalist agent, no decomposition — lowest per-turn cost)."""
+            """Build the front-door engine, selected by orchestration.engine in
+            anet.config.yaml: 'solo' (default — one agent loop that delegates on
+            demand via spawn_tool / orchestrate_tool), 'adaptorch' (the
+            task-adaptive 5-phase pipeline as the entry gate) or 'qweenbee'.
+
+            Solo is the default because decomposing EVERY turn up front costs a
+            fixed classification tax and fans simple one-command tasks out into
+            multi-agent plans. Under solo the orchestrating engines are still
+            reachable — orchestrate_tool spins up orchestration.delegate_engine
+            on a scoped sub-problem when the agent judges it worthwhile."""
             try:
                 from anet.core.config_loader import load
-                name = ((load() or {}).get("orchestration") or {}).get("engine", "adaptorch")
+                name = ((load() or {}).get("orchestration") or {}).get("engine", "solo")
             except Exception:
-                name = "adaptorch"
+                name = "solo"
             name = str(name).lower()
             if name == "qweenbee":
                 from anet.QweenBee.coordinator import QweenBeeEngine

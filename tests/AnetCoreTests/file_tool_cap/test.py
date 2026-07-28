@@ -42,12 +42,26 @@ def test_line_cap_trims_and_reports():
 
 
 def test_char_cap_applies_even_when_line_count_is_small():
-    # 10 lines, but each enormous — the line cap alone wouldn't catch this.
-    text = "\n".join("X" * 20_000 for _ in range(10))
+    # 30 lines, but each enormous — the line cap alone wouldn't catch this.
+    # Each clamps to _MAX_LINE_LENGTH first, so it takes enough of them to
+    # still clear _MAX_READ_CHARS afterwards for the char cap to be the thing
+    # under test rather than the per-line clamp.
+    text = "\n".join("X" * 20_000 for _ in range(30))
     out, extra = _cap_read(text, "x.py")
     assert extra["truncated"] is True
     assert len(out) < len(text)
     assert "char limit" in out
+
+
+def test_line_clamp_alone_still_reports_truncated():
+    # Under both total caps, but one line is far too long: the content WAS cut,
+    # so `truncated` must say so — otherwise a caller checking that one flag
+    # silently believes it saw the whole file.
+    text = "short\n" + "X" * 20_000 + "\nshort"
+    out, extra = _cap_read(text, "x.py")
+    assert extra["truncated"] is True
+    assert extra["line_clamped"] is True
+    assert len(out) < len(text)
 
 
 def test_note_points_at_the_next_unread_line():

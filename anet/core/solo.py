@@ -35,11 +35,19 @@ _ROLE = (
     "Answer directly when you can; use tools when the task needs them. "
     "Prefer the fewest tool calls that finish the job — for an open-ended "
     "question, gather enough to answer well and then stop rather than "
-    "exhaustively searching. For a large task with independent parts, you "
-    "may delegate a part to a specialist agent via spawn_tool."
+    "exhaustively searching.\n\n"
+    "DELEGATION — try these in order, and stop at the first that fits:\n"
+    "1. Do it yourself. You have file, shell, web and code tools; most tasks "
+    "are a few tool calls. Delegating something you could have run yourself "
+    "costs far more time and tokens than doing it.\n"
+    "2. spawn_tool — one piece of work that needs a specialist's skills.\n"
+    "3. orchestrate_tool — only for a genuinely large problem with several "
+    "interdependent parts that need planning across multiple agents. It runs "
+    "a full decompose-plan-execute-synthesise pipeline, so it is the most "
+    "expensive option; never use it for a task that is really one command."
 )
 
-_DEFAULT_TOOLSETS = ["filesystem", "shell", "web", "code_intel"]
+_DEFAULT_TOOLSETS = ["filesystem", "shell", "web", "code_intel", "verify"]
 
 # Step budget. Deliberately well below code_agent's 60: that cap exists for
 # grinding through a repo, where every step is aimed at a concrete goal. A
@@ -49,8 +57,12 @@ _DEFAULT_TOOLSETS = ["filesystem", "shell", "web", "code_intel"]
 # fetches, 214.6k input) on a news query that a specialist with max_steps=10
 # finished in 3 steps. Orchestrated engines get this ceiling for free by
 # routing to a bounded specialist; Solo has to set it explicitly.
+# Raised from 20 when Solo became the default front door: it now carries long
+# tasks that used to be routed away to a specialist. Delegation absorbs the
+# genuinely long tail (spawn_tool / orchestrate_tool run their own budgets), so
+# this only has to cover the work Solo keeps for itself.
 # Raise via orchestration.solo.max_steps for genuinely long solo work.
-_DEFAULT_MAX_STEPS = 20
+_DEFAULT_MAX_STEPS = 30
 
 
 def _solo_config() -> dict:

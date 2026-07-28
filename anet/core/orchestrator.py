@@ -36,7 +36,7 @@ _CYCLE_WINDOW = 10
 # Read-only operations excluded from cycle detection (reading the same file
 # multiple times to verify a change is normal, not a loop).
 _READ_ONLY_OPS: set[str] = {
-    "glob_tool", "grep_tool", "web_search", "todo_tool",
+    "glob_tool", "grep_tool", "web_search", "web_fetch", "todo_tool",
 }
 _READ_ONLY_ACTIONS: set[str] = {
     "read_file", "read_lines", "list_directory", "search_files",
@@ -114,6 +114,49 @@ def _resolve_action(called_name: str, tool_map: dict) -> tuple[str, str] | None:
         if called_name in action_enum:
             return tool_name, called_name
     return None
+
+
+# ── Tool execution ─────────────────────────────────────────────────────────────
+
+async def _run_planned(plan: dict, tool_map: dict) -> None:
+    """Execute one planned call, recording the result (or the error) in place."""
+    name = plan["resolved"]
+    try:
+        plan["result"] = await tool_map[name]["run"](plan["args"])
+    except Exception as exc:
+        print(f"[orchestrator] tool '{name}' raised: {exc}", file=sys.stderr)
+        plan["result"] = {"error": str(exc)}
+
+
+async def _execute_planned(planned: list[dict], tool_map: dict) -> None:
+    """Run a planned batch: read-only calls concurrently, the rest in order.
+
+    Models routinely emit several independent lookups in one turn (three
+    searches, a handful of file reads). Executing those one after another made
+    a turn cost the SUM of their latencies for no reason — they cannot observe
+    each other, so there is nothing to serialise.
+
+    Only reads are batched. Anything that mutates state runs strictly
+    sequentially, in the model's original call order: two writes to the same
+    file, or a write and a read of it, have an order the model intended, and
+    concurrency would silently scramble it. `plan["read_only"]` is the same
+    verdict the cycle detector uses, so there is one definition of "this call
+    changes nothing", not two that can drift apart.
+    """
+    pending  = [p for p in planned if p["result"] is None and p["resolved"]]
+    parallel = [p for p in pending if p["read_only"]]
+
+    # One read is not worth the gather machinery; it also keeps the common
+    # single-call path byte-for-byte the same as sequential execution.
+    if len(parallel) > 1:
+        await asyncio.gather(*(_run_planned(p, tool_map) for p in parallel))
+        pending = [p for p in pending if p["result"] is None]
+
+    for p in pending:
+        if _is_cancelled():
+            p["result"] = {"error": "Cancelled by user."}
+            continue
+        await _run_planned(p, tool_map)
 
 
 # ── Message helpers ────────────────────────────────────────────────────────────
@@ -402,6 +445,12 @@ async def run(
 
         messages.append(_message_to_dict(response_message))
 
+        # ── Pass 1: PLAN every call (sequential, no tool execution) ───────────
+        # Resolve names, run the confirm gates, trip cycle detection. All the
+        # order-sensitive bookkeeping happens here, in the model's original call
+        # order, exactly as it did when execution was inline — so that splitting
+        # execution out below cannot reorder any of it.
+        planned: list[dict] = []
         for tool_call in response_message.tool_calls:
             if _is_cancelled():
                 _cancelled = True
@@ -430,7 +479,8 @@ async def run(
 
             # ── Cycle detection (writes only) ─────────────────────────────────
             # Only track mutating operations — reads are legitimate verification.
-            if not _is_read_only(called_name, arguments):
+            _read_only = _is_read_only(called_name, arguments)
+            if not _read_only:
                 sig = f"{called_name}:{hashlib.md5(json.dumps(arguments, sort_keys=True).encode()).hexdigest()[:8]}"
                 _cycle_window.append(sig)
                 if len(_cycle_window) > _CYCLE_WINDOW:
@@ -444,12 +494,16 @@ async def run(
             action_hint = f"[{arguments['action']}]" if "action" in arguments else ""
             on_status(f"using tool: {called_name} {action_hint}".strip() + "...")
 
-            # Track which tool name was actually resolved (for async detection)
-            resolved_tool_name: str | None = None
+            # A plan entry: what to run, or a result already decided (declined /
+            # unknown tool). `result is None` means "still to execute".
+            plan = {"id": tool_call.id, "called": called_name, "resolved": None,
+                    "args": arguments, "result": None, "declined": False,
+                    "read_only": _read_only}
+            planned.append(plan)
 
             # ── Primary: exact tool name match ────────────────────────────────
             if called_name in tool_map:
-                resolved_tool_name = called_name
+                plan["resolved"] = called_name
 
                 # Ask user before destructive actions
                 if _needs_confirm(called_name, arguments):
@@ -457,51 +511,50 @@ async def run(
                     allowed = await confirm_fn(called_name, arguments.get("action", "run"), arguments)
                     if not allowed:
                         on_status(f"  [skipped] user declined {called_name}")
-                        result = {"error": f"User declined action '{arguments.get('action', called_name)}'."}
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": json.dumps(result),
-                        })
-                        continue
-
-                try:
-                    result = await tool_map[called_name]["run"](arguments)
-                except Exception as exc:
-                    print(f"[orchestrator] tool '{called_name}' raised: {exc}", file=sys.stderr)
-                    result = {"error": str(exc)}
+                        plan["result"] = {"error": f"User declined action '{arguments.get('action', called_name)}'."}
+                        plan["declined"] = True
 
             # ── Fallback: model called an action name instead of tool name ─────
             # e.g. model calls type_text(...) instead of open_app({action:"type_text",...})
             elif resolved := _resolve_action(called_name, tool_map):
                 tool_name, action_name = resolved
-                resolved_tool_name = tool_name
                 on_status(f"  → resolved '{called_name}' to '{tool_name}' action")
                 merged_args = {"action": action_name, **arguments}
+                plan["resolved"] = tool_name
+                plan["args"] = merged_args
 
                 if _needs_confirm(tool_name, merged_args):
                     confirm_fn = _confirm_var.get()
                     allowed = await confirm_fn(tool_name, action_name, merged_args)
                     if not allowed:
                         on_status(f"  [skipped] user declined {tool_name}:{action_name}")
-                        result = {"error": f"User declined action '{action_name}'."}
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": json.dumps(result),
-                        })
-                        continue
-
-                try:
-                    result = await tool_map[tool_name]["run"](merged_args)
-                except Exception as exc:
-                    print(f"[orchestrator] action '{action_name}' raised: {exc}", file=sys.stderr)
-                    result = {"error": str(exc)}
+                        plan["result"] = {"error": f"User declined action '{action_name}'."}
+                        plan["declined"] = True
 
             # ── Unknown — surface cleanly so model can recover ────────────────
             else:
                 on_status(f"[warning] unknown tool '{called_name}' — skipping")
-                result = {"error": f"Tool '{called_name}' is not available."}
+                plan["result"] = {"error": f"Tool '{called_name}' is not available."}
+
+        # ── Pass 2: EXECUTE ───────────────────────────────────────────────────
+        # Read-only calls in the same batch cannot affect each other, so they run
+        # concurrently — the model asking for three searches or five file reads
+        # at once now costs one round-trip instead of five. Anything that could
+        # mutate state (or was already decided above) still runs strictly in
+        # order, one at a time, exactly as before.
+        await _execute_planned(planned, tool_map)
+
+        # ── Pass 3: post-process, in the model's original call order ──────────
+        for plan in planned:
+            result = plan["result"]
+            resolved_tool_name = plan["resolved"]
+
+            if plan["declined"]:
+                # Declined calls only get their result recorded — no async
+                # detection, no diff emit, and they don't count as a tool failure.
+                messages.append({"role": "tool", "tool_call_id": plan["id"],
+                                 "content": json.dumps(result)})
+                continue
 
             # ── Async tool detection ──────────────────────────────────────────
             if (
@@ -518,7 +571,7 @@ async def run(
 
             # Emit file diffs to the terminal so the user can see what changed.
             # Only fires for edit_tool when the result contains a unified diff.
-            effective = resolved_tool_name or called_name
+            effective = resolved_tool_name or plan["called"]
             if effective == "edit_tool" and isinstance(result, dict):
                 res_text = result.get("result", "")
                 if res_text and ("---" in res_text and "+++" in res_text):
@@ -530,7 +583,7 @@ async def run(
             messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tool_call.id,
+                    "tool_call_id": plan["id"],
                     "content": result_str,
                 }
             )

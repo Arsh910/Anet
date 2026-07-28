@@ -30,7 +30,8 @@ COMMON = [
     "memory_tool",    # long-term memory
     "todo_tool",      # task checklist
     "ask_user",       # clarify mid-task
-    "spawn_tool",     # delegate to a specialist
+    "spawn_tool",       # delegate to one specialist
+    "orchestrate_tool", # delegate a multi-part problem to an engine
 ]
 
 # Domain bundles. Co-used tools are grouped so they're never split apart.
