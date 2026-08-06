@@ -156,7 +156,7 @@ def test_read_lines_defaults_when_no_range_given():
 
 def test_relative_read_finds_a_real_file_for_any_agent():
     r = asyncio.run(file_tool.run({
-        "action": "read_file", "path": "anet/core/diet.py", "_agent_name": "solo"}))
+        "action": "read_file", "path": "anet/core/diet.py", "_agent_name": "anet"}))
     assert "result" in r, r.get("error")
     assert "AgentDiet" in r["result"]
 

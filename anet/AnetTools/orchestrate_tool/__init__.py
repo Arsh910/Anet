@@ -8,13 +8,13 @@ results.
 
 Why it exists: engines used to be the front door — every turn, however small,
 paid the decomposer tax and risked a one-command task fanning out into a
-three-subtask multi-agent plan. Now Solo is the front door and orchestration
-is opt-in, invoked from inside the agent loop when the agent judges the task
-genuinely needs several interdependent parts.
+three-subtask multi-agent plan. Now anet's own loop is the front door and
+orchestration is opt-in, invoked from inside that loop when the agent judges
+the task genuinely needs several interdependent parts.
 
 Engine choice comes from orchestration.delegate_engine (default 'adaptorch');
 orchestration.engine keeps selecting the FRONT DOOR, so the two are
-independent — you can run solo up front and adaptorch for delegation.
+independent — the main loop up front, adaptorch for delegation.
 
 Recursion guard: shares spawn_tool's depth ContextVar, so an engine's own
 sub-agents (which run at depth >= 1) cannot orchestrate again. One counter
@@ -103,7 +103,7 @@ class _ScratchStore:
 
 def _delegate_engine_name() -> str:
     """orchestration.delegate_engine -> 'adaptorch'. Deliberately NOT
-    orchestration.engine: that one picks the front door, and 'solo' there must
+    orchestration.engine: that one picks the front door, and 'anet' there must
     not make this tool a no-op that just runs another plain agent loop."""
     try:
         from anet.core.config_loader import load

@@ -1522,21 +1522,30 @@ async def _cmd_theme(arg: str) -> None:
 
 
 _ENGINES = [
-    ("solo",      "Solo       — main agent loop; delegates on demand (default)"),
+    ("anet",      "Anet       — the main agent loop; delegates on demand (default)"),
     ("adaptorch", "AdaptOrch  — router (Algorithm 1) + fixed executors + synthesis dispatcher"),
     ("qweenbee",  "QweenBee   — LLM planner (temporal DAG) + temporal executor + skill bank"),
 ]
+
+# "solo" was this loop's name while it was still one engine among several.
+# Kept as an alias so packs written before the rename keep starting.
+_ENGINE_ALIASES = {"solo": "anet"}
+
+
+def _normalize_engine(name) -> str:
+    """Lowercase, resolve legacy aliases, fall back to the main loop."""
+    name = _ENGINE_ALIASES.get(str(name).lower(), str(name).lower())
+    return name if name in ("adaptorch", "qweenbee", "anet") else "anet"
 
 
 def _active_engine() -> str:
     """orchestration.engine for the CURRENT pack — same resolution _make_engine uses."""
     try:
         from anet.core.config_loader import load
-        name = ((load() or {}).get("orchestration") or {}).get("engine", "solo")
-        name = str(name).lower()
-        return name if name in ("adaptorch", "qweenbee", "solo") else "solo"
+        return _normalize_engine(
+            ((load() or {}).get("orchestration") or {}).get("engine", "anet"))
     except Exception:
-        return "solo"
+        return "anet"
 
 
 def _set_active_engine(name: str) -> bool:
@@ -1544,7 +1553,7 @@ def _set_active_engine(name: str) -> bool:
     (comments preserved via ruamel). The block ships fully commented out, so
     this creates it if it isn't there yet. Returns False on an unknown name
     or if the config can't be written."""
-    if name not in ("adaptorch", "qweenbee", "solo"):
+    if name not in ("adaptorch", "qweenbee", "anet"):
         return False
     p = _anet_paths.config_path()
     if p is None or not p.exists():
@@ -1590,6 +1599,9 @@ async def _cmd_engine(arg: str) -> None:
 def _apply_engine(name: str) -> None:
     """Save the engine choice into this pack's anet.config.yaml and flag a
     rebuild — the new engine takes over on the next turn, no restart needed."""
+    # Accept the old spelling from muscle memory, but write the current name.
+    # Only the known alias is mapped — an actual typo must still be rejected.
+    name = _ENGINE_ALIASES.get(name.lower(), name)
     if name not in {v for v, _ in _ENGINES}:
         console.print(f"  [yellow]Unknown engine '{name}'.[/yellow]\n"); return
     saved = _set_active_engine(name)
@@ -2402,8 +2414,8 @@ async def _chat_turn(
     response = result.reply or "Done."
 
     # Show the thinking panel whenever real work happened. `step_results` alone
-    # isn't the test — Solo does its work in one agent loop and returns none, so
-    # gating on it hid every status line (tool calls, diet trims) in that engine.
+    # isn't the test — the main loop does its work in one agent loop and returns
+    # none, so gating on it hid every status line (tool calls, diet trims).
     # A single log entry means the turn answered straight away (a trivial reply);
     # anything more means there were steps worth showing.
     if len(live_status.log) > 1:
@@ -2893,28 +2905,24 @@ async def main() -> None:
             return all_agents, combined_tools, manager_tools, len(ex_agents)
 
         def _make_engine(agents, tools, manager_tools):
-            """Build the front-door engine, selected by orchestration.engine in
-            anet.config.yaml: 'solo' (default — one agent loop that delegates on
-            demand via spawn_tool / orchestrate_tool), 'adaptorch' (the
-            task-adaptive 5-phase pipeline as the entry gate) or 'qweenbee'.
+            """Build what handles a turn, selected by orchestration.engine in
+            anet.config.yaml: 'anet' (default — the main agent loop, which
+            delegates on demand via spawn_tool / orchestrate_tool), 'adaptorch'
+            (the task-adaptive 5-phase pipeline as the entry gate) or 'qweenbee'.
 
-            Solo is the default because decomposing EVERY turn up front costs a
-            fixed classification tax and fans simple one-command tasks out into
-            multi-agent plans. Under solo the orchestrating engines are still
-            reachable — orchestrate_tool spins up orchestration.delegate_engine
-            on a scoped sub-problem when the agent judges it worthwhile."""
-            try:
-                from anet.core.config_loader import load
-                name = ((load() or {}).get("orchestration") or {}).get("engine", "solo")
-            except Exception:
-                name = "solo"
-            name = str(name).lower()
+            The main loop is the default because decomposing EVERY turn up front
+            costs a fixed classification tax and fans simple one-command tasks
+            out into multi-agent plans. The orchestrating engines are still
+            reachable from inside it — orchestrate_tool spins up
+            orchestration.delegate_engine on a scoped sub-problem when the agent
+            judges it worthwhile."""
+            name = _active_engine()
             if name == "qweenbee":
                 from anet.QweenBee.coordinator import QweenBeeEngine
                 return QweenBeeEngine(agents, tools, manager_tools=manager_tools)
-            if name == "solo":
-                from anet.core.solo import SoloEngine
-                return SoloEngine(agents, tools, manager_tools=manager_tools)
+            if name == "anet":
+                from anet.core.anet_loop import AnetLoop
+                return AnetLoop(agents, tools, manager_tools=manager_tools)
             from anet.core.AdaptOrch.coordinator import AdaptOrchEngine
             return AdaptOrchEngine(agents, tools, manager_tools=manager_tools)
 

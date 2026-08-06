@@ -5,13 +5,13 @@ theme: mono
 
 # Extra providers (optional) — any OpenAI-compatible /v1 endpoint. Built-ins
 providers:
-#   ollama:
-#     base_url: http://localhost:11434/v1
+  ollama:
+    base_url: http://localhost:11434/v1
 #   lmstudio:
 #     base_url: http://localhost:1234/v1
-  omniroute:                        # multi-provider gateway w/ quota fallback
-    base_url: http://localhost:20128/v1
-    env_key: OMNIROUTE_API_KEY
+  # omniroute:                        # multi-provider gateway w/ quota fallback
+  #   base_url: http://localhost:20128/v1
+  #   env_key: OMNIROUTE_API_KEY
 
 # Manager — plans and coordinates every request.
 # Default is a free OpenRouter model so a single free key works out of the box.
@@ -29,31 +29,31 @@ providers:
 #     mcp: [codegraph]
 
 manager:
-  model: groq/qwen/qwen3.6-27b
-  provider: omniroute
+  model: richardyoung/qwythos-9b-abliterated
+  provider: ollama
 
 agents:
   research_agent:
-    model: groq/openai/gpt-oss-120b
-    provider: omniroute
+    model: richardyoung/qwythos-9b-abliterated
+    provider: ollama
 
   # computer_agent:
   #   model: openai/gpt-5.4-mini
   #   provider: openrouter
 
   checker_agent:
-    model: groq/qwen/qwen3.6-27b
-    provider: omniroute
+    model: richardyoung/qwythos-9b-abliterated
+    provider: ollama
 
   code_agent:
-    model: groq/qwen/qwen3-32b
-    provider: omniroute
-    mcp: [ponytail, gentleman-book, open-design]  # playwright moved here (file_agent retired)
+    model: richardyoung/qwythos-9b-abliterated
+    provider: ollama
+    mcp: [ponytail]  # playwright moved here (file_agent retired)
     task_types:
     - "ponytail mcp"
     # - "playwright mcp"
-    - "gentleman-book"
-    - "open-design"
+    # - "gentleman-book"
+    # - "open-design"
 
 # Self-improving skills — written after complex tasks, injected into relevant ones.
 
@@ -138,13 +138,18 @@ caching:
     # beta: 3             # max inbound edges to one node in one round
 
 orchestration:
-  # Front door: which engine handles a turn.
-  #   solo      — one agent loop; delegates on demand (default)
+  # Front door: what handles a turn.
+  #   anet      — the main agent loop; delegates on demand (default)
   #   adaptorch — 5-phase decompose/DAG/route/execute/synthesise as the entry gate
   #   qweenbee  — LLM planner + temporal executor as the entry gate
-  engine: solo
+  # ("solo" is still accepted here — it's the old name for `anet`.)
+  engine: anet
 
   # Which engine orchestrate_tool spins up when the agent decides a sub-problem
   # is big enough to need multi-agent planning. Independent of `engine` above:
-  # solo up front + adaptorch for delegation is the intended pairing.
+  # the main loop up front + adaptorch for delegation is the intended pairing.
   delegate_engine: adaptorch
+
+  # Main-loop tuning (optional): model, provider, max_steps, toolsets, tools.
+  # anet:
+  #   max_steps: 40

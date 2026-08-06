@@ -1,24 +1,28 @@
 """
-solo.py — the Solo engine: one generalist agent, no orchestration.
+anet_loop.py — the main agent loop. Not an engine: the front door itself.
 
-SoloEngine answers every turn with a single pass through the standard agent
-loop (orchestrator.run): the model sees the persona, the conversation window,
-and a curated toolset, then replies or calls tools until done. No decomposer,
-no routing, no synthesis — the fixed per-turn classification cost the
-orchestrating engines pay (measured: AdaptOrch's decomposer spends ~720
-tokens to answer "hi" before any real work starts) is zero here.
+AnetLoop answers every turn with a single pass through the standard agent loop
+(orchestrator.run): the model sees the persona, the conversation window, and a
+curated toolset, then replies or calls tools until done. No decomposer, no
+routing, no synthesis up front — the fixed per-turn classification cost the
+orchestrating engines pay (measured: AdaptOrch's decomposer spends ~720 tokens
+to answer "hi" before any real work starts) is zero here.
 
-Toolset defaults to filesystem + shell + web + code_intel (code_agent's
-scope, the most versatile built-in domain) plus the COMMON baseline — NOT
-every loaded tool. Merging every tool (including MCP servers wired for one
-specialist's narrow purpose) was tried first and measured at ~18.9k input
-tokens for a plain "hello" with no prompt caching to soften it on non-Claude
-models — worse than the decomposer tax this engine exists to avoid.
-Overridable per pack via orchestration.solo.{toolsets,tools}.
+It still inherits BaseEngine, which owns the rolling summary and persistence
+every turn needs. That is plumbing, not a claim that this is one of the
+orchestration engines — AdaptOrch and QweenBee are now things the loop CALLS
+(via orchestrate_tool), not things that call it.
 
-Delegation still exists: spawn_tool is in every agent's COMMON baseline, so
-the model can hand work to a specialist agent when it judges that worthwhile
-— per turn, opt-in, never forced.
+Toolset defaults to filesystem + shell + web + code_intel + verify plus the
+COMMON baseline — NOT every loaded tool. Merging every tool (including MCP
+servers wired for one specialist's narrow purpose) was tried first and measured
+at ~18.9k input tokens for a plain "hello" with no prompt caching to soften it
+on non-Claude models — worse than the decomposer tax this design exists to
+avoid. Overridable per pack via orchestration.anet.{toolsets,tools}.
+
+Delegation is opt-in, per turn, never forced: spawn_tool hands one piece of
+work to a specialist, orchestrate_tool hands a genuinely multi-part problem to
+an orchestration engine.
 """
 from __future__ import annotations
 
@@ -53,52 +57,59 @@ _DEFAULT_TOOLSETS = ["filesystem", "shell", "web", "code_intel", "verify"]
 # grinding through a repo, where every step is aimed at a concrete goal. A
 # generalist answering an open-ended question ("what's the news?") has no such
 # stopping point, and each extra tool result is resent on every later step —
-# so a loose cap compounds. Measured: Solo took 13 steps (9 searches + 2
-# fetches, 214.6k input) on a news query that a specialist with max_steps=10
-# finished in 3 steps. Orchestrated engines get this ceiling for free by
-# routing to a bounded specialist; Solo has to set it explicitly.
-# Raised from 20 when Solo became the default front door: it now carries long
-# tasks that used to be routed away to a specialist. Delegation absorbs the
-# genuinely long tail (spawn_tool / orchestrate_tool run their own budgets), so
-# this only has to cover the work Solo keeps for itself.
-# Raise via orchestration.solo.max_steps for genuinely long solo work.
+# so a loose cap compounds. Measured: 13 steps (9 searches + 2 fetches, 214.6k
+# input) on a news query that a specialist with max_steps=10 finished in 3.
+# Orchestrated engines get this ceiling for free by routing to a bounded
+# specialist; the main loop has to set it explicitly.
+# Raised from 20 when this became the front door: it now carries long tasks that
+# used to be routed away to a specialist. Delegation absorbs the genuinely long
+# tail (spawn_tool / orchestrate_tool run their own budgets), so this only has
+# to cover the work the loop keeps for itself.
+# Raise via orchestration.anet.max_steps for genuinely long single-agent work.
 _DEFAULT_MAX_STEPS = 30
 
 
-def _solo_config() -> dict:
-    """orchestration.solo.{model,provider,max_steps} -> manager -> defaults."""
+def _loop_settings() -> dict:
+    """The orchestration.anet block, falling back to the legacy
+    orchestration.solo name so packs written before the rename keep working."""
     try:
-        from anet.core.config_loader import load, manager_config
-        solo = ((load() or {}).get("orchestration") or {}).get("solo") or {}
+        from anet.core.config_loader import load
+        orch = (load() or {}).get("orchestration") or {}
+    except Exception:
+        return {}
+    return orch.get("anet") or orch.get("solo") or {}
+
+
+def _loop_config() -> dict:
+    """orchestration.anet.{model,provider,max_steps} -> manager -> defaults."""
+    cfg = _loop_settings()
+    try:
+        from anet.core.config_loader import manager_config
         mgr = manager_config() or {}
     except Exception:
-        solo, mgr = {}, {}
+        mgr = {}
     return {
-        "model":     solo.get("model")    or mgr.get("model")    or "gemini-2.5-flash",
-        "provider":  solo.get("provider") or mgr.get("provider") or "openrouter",
-        "max_steps": int(solo.get("max_steps") or _DEFAULT_MAX_STEPS),
+        "model":     cfg.get("model")    or mgr.get("model")    or "gemini-2.5-flash",
+        "provider":  cfg.get("provider") or mgr.get("provider") or "openrouter",
+        "max_steps": int(cfg.get("max_steps") or _DEFAULT_MAX_STEPS),
     }
 
 
-def _solo_toolsets() -> tuple[list[str], list[str]]:
-    """orchestration.solo.{toolsets,tools} -> the curated default. An
+def _loop_toolsets() -> tuple[list[str], list[str]]:
+    """orchestration.anet.{toolsets,tools} -> the curated default. An
     explicit [] for toolsets means "none" (not "unset, use default") — only
     a missing/non-list key falls back."""
-    try:
-        from anet.core.config_loader import load
-        solo = ((load() or {}).get("orchestration") or {}).get("solo") or {}
-    except Exception:
-        solo = {}
-    toolsets = solo.get("toolsets")
+    cfg = _loop_settings()
+    toolsets = cfg.get("toolsets")
     if not isinstance(toolsets, list):
         toolsets = list(_DEFAULT_TOOLSETS)
-    extra = solo.get("tools")
+    extra = cfg.get("tools")
     if not isinstance(extra, list):
         extra = []
     return list(toolsets), list(extra)
 
 
-def _build_solo_agent(tools: dict) -> dict:
+def _build_agent(tools: dict) -> dict:
     """The synthetic generalist agent: persona + role, a curated toolset
     filtered to what's actually loaded."""
     from anet.AnetTools.toolsets import expand_tools
@@ -113,13 +124,13 @@ def _build_solo_agent(tools: dict) -> dict:
     except Exception:
         pass
 
-    toolsets, extra_tools = _solo_toolsets()
+    toolsets, extra_tools = _loop_toolsets()
     resolved = expand_tools({"toolsets": toolsets, "tools": extra_tools})
     agent_tools = [t for t in resolved if t in tools]
 
-    cfg = _solo_config()
+    cfg = _loop_config()
     return {
-        "name": "solo",
+        "name": "anet",
         "system_prompt": system,
         "tools": agent_tools,
         "model": cfg["model"],
@@ -141,7 +152,7 @@ def _emit(text: str) -> None:
         pass
 
 
-class SoloEngine(BaseEngine):
+class AnetLoop(BaseEngine):
     async def run_turn(self, thread_id: str, store, user_input: str) -> EngineResult:
         on_status = _status_var.get()
         try:
@@ -159,12 +170,12 @@ class SoloEngine(BaseEngine):
                 history.append({"role": "assistant", "content": "Understood."})
             history.extend(convo[keep_from:-1])
 
-            agent = _build_solo_agent(self._tools)
-            on_status("solo: thinking...")
+            agent = _build_agent(self._tools)
+            on_status("anet: thinking...")
             result = await orchestrator.run(agent, self._tools, user_input, history, on_status)
             reply = (result or {}).get("text", "") or "Done."
         except Exception as exc:
-            self._notify(f"solo: error ({exc})")
+            self._notify(f"anet: error ({exc})")
             reply = f"Sorry — something went wrong while handling that turn: {exc}"
 
         try:

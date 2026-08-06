@@ -1,6 +1,7 @@
-"""Unit tests for anet.core.solo (the Solo engine: one generalist agent, no
-orchestration). Pure, offline — orchestrator.run and config_loader are faked
-via manual monkeypatch (save/restore, same pattern as router/qweenbee_bench)."""
+"""Unit tests for anet.core.anet_loop (the main agent loop: one generalist
+agent, no orchestration up front). Pure, offline — orchestrator.run and
+config_loader are faked via manual monkeypatch (save/restore, same pattern as
+router/qweenbee_bench)."""
 import asyncio
 import sys
 from pathlib import Path
@@ -8,8 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import anet.core.orchestrator as orchestrator
-from anet.core import solo
-from anet.core.solo import SoloEngine
+from anet.core import anet_loop
+from anet.core.anet_loop import AnetLoop
 
 
 class FakeStore:
@@ -37,7 +38,7 @@ class FakeStore:
 
 # ── 1. Agent construction ────────────────────────────────────────────────────
 
-def test_build_solo_agent_default_toolset_is_curated_not_everything():
+def test_build_agent_default_toolset_is_curated_not_everything():
     tools = {
         "file_tool": {}, "edit_tool": {}, "conflict_tool": {},          # filesystem
         "shell_tool": {}, "process_tool": {}, "code_execution": {},     # shell
@@ -48,8 +49,8 @@ def test_build_solo_agent_default_toolset_is_curated_not_everything():
         "open_app": {},          # desktop — excluded by default
         "playwright_click": {},  # a stand-in MCP tool — excluded by default
     }
-    agent = solo._build_solo_agent(tools)
-    assert agent["name"] == "solo"
+    agent = anet_loop._build_agent(tools)
+    assert agent["name"] == "anet"
     assert "capable general assistant" in agent["system_prompt"]
     assert "open_app" not in agent["tools"]
     assert "playwright_click" not in agent["tools"]
@@ -58,31 +59,31 @@ def test_build_solo_agent_default_toolset_is_curated_not_everything():
     assert "grep_tool" in agent["tools"]   # COMMON baseline
 
 
-def test_build_solo_agent_filters_to_actually_loaded_tools():
+def test_build_agent_filters_to_actually_loaded_tools():
     # filesystem/shell/web/code_intel resolve to more tool names than are
     # actually present here — only the loaded ones should survive.
-    agent = solo._build_solo_agent({"file_tool": {}, "grep_tool": {}})
+    agent = anet_loop._build_agent({"file_tool": {}, "grep_tool": {}})
     assert set(agent["tools"]) == {"file_tool", "grep_tool"}
 
 
-def test_build_solo_agent_toolsets_overridable_via_config():
+def test_build_agent_toolsets_overridable_via_config():
     import anet.core.config_loader as cl
     saved = cl.load
-    cl.load = lambda: {"orchestration": {"solo": {"toolsets": ["desktop"]}}}
+    cl.load = lambda: {"orchestration": {"anet": {"toolsets": ["desktop"]}}}
     try:
-        agent = solo._build_solo_agent({"open_app": {}, "file_tool": {}})
+        agent = anet_loop._build_agent({"open_app": {}, "file_tool": {}})
     finally:
         cl.load = saved
     assert "open_app" in agent["tools"]
     assert "file_tool" not in agent["tools"]
 
 
-def test_build_solo_agent_empty_toolsets_means_common_only():
+def test_build_agent_empty_toolsets_means_common_only():
     import anet.core.config_loader as cl
     saved = cl.load
-    cl.load = lambda: {"orchestration": {"solo": {"toolsets": [], "tools": ["checker"]}}}
+    cl.load = lambda: {"orchestration": {"anet": {"toolsets": [], "tools": ["checker"]}}}
     try:
-        agent = solo._build_solo_agent({"checker": {}, "file_tool": {}, "grep_tool": {}})
+        agent = anet_loop._build_agent({"checker": {}, "file_tool": {}, "grep_tool": {}})
     finally:
         cl.load = saved
     assert "checker" in agent["tools"]
@@ -90,19 +91,19 @@ def test_build_solo_agent_empty_toolsets_means_common_only():
     assert "file_tool" not in agent["tools"]  # filesystem toolset excluded by explicit []
 
 
-def test_build_solo_agent_persona_prepended_when_present():
+def test_build_agent_persona_prepended_when_present():
     import anet.core.config_loader as cl
     saved = cl.load_soul
     cl.load_soul = lambda: "MY PERSONA TEXT"
     try:
-        agent = solo._build_solo_agent({})
+        agent = anet_loop._build_agent({})
     finally:
         cl.load_soul = saved
     assert agent["system_prompt"].startswith("MY PERSONA TEXT")
     assert "capable general assistant" in agent["system_prompt"]
 
 
-def test_build_solo_agent_survives_soul_load_failure():
+def test_build_agent_survives_soul_load_failure():
     import anet.core.config_loader as cl
     saved = cl.load_soul
 
@@ -111,7 +112,7 @@ def test_build_solo_agent_survives_soul_load_failure():
 
     cl.load_soul = _raise
     try:
-        agent = solo._build_solo_agent({})
+        agent = anet_loop._build_agent({})
     finally:
         cl.load_soul = saved
     assert "capable general assistant" in agent["system_prompt"]
@@ -119,7 +120,24 @@ def test_build_solo_agent_survives_soul_load_failure():
 
 # ── 2. Config resolution ──────────────────────────────────────────────────────
 
-def test_solo_config_explicit_override_wins():
+def test_loop_config_explicit_override_wins():
+    import anet.core.config_loader as cl
+    saved = cl.load
+    cl.load = lambda: {
+        "orchestration": {"anet": {"model": "m1", "provider": "p1", "max_steps": "45"}},
+        "manager": {"model": "m2", "provider": "p2"},
+    }
+    try:
+        cfg = anet_loop._loop_config()
+    finally:
+        cl.load = saved
+    assert cfg == {"model": "m1", "provider": "p1", "max_steps": 45}
+
+
+def test_loop_config_accepts_legacy_solo_key():
+    """`orchestration.solo` was the block's name before the rename; packs
+    written against it must keep working rather than silently reverting to
+    manager defaults."""
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {
@@ -127,32 +145,32 @@ def test_solo_config_explicit_override_wins():
         "manager": {"model": "m2", "provider": "p2"},
     }
     try:
-        cfg = solo._solo_config()
+        cfg = anet_loop._loop_config()
     finally:
         cl.load = saved
     assert cfg == {"model": "m1", "provider": "p1", "max_steps": 45}
 
 
-def test_solo_config_falls_back_to_manager():
+def test_loop_config_falls_back_to_manager():
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {"manager": {"model": "m2", "provider": "p2"}}
     try:
-        cfg = solo._solo_config()
+        cfg = anet_loop._loop_config()
     finally:
         cl.load = saved
-    assert cfg == {"model": "m2", "provider": "p2", "max_steps": solo._DEFAULT_MAX_STEPS}
+    assert cfg == {"model": "m2", "provider": "p2", "max_steps": anet_loop._DEFAULT_MAX_STEPS}
 
 
-def test_solo_config_defaults_when_nothing_set():
+def test_loop_config_defaults_when_nothing_set():
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {}
     try:
-        cfg = solo._solo_config()
+        cfg = anet_loop._loop_config()
     finally:
         cl.load = saved
-    assert cfg == {"model": "gemini-2.5-flash", "provider": "openrouter", "max_steps": solo._DEFAULT_MAX_STEPS}
+    assert cfg == {"model": "gemini-2.5-flash", "provider": "openrouter", "max_steps": anet_loop._DEFAULT_MAX_STEPS}
 
 
 # ── 3. run_turn happy path ────────────────────────────────────────────────────
@@ -168,7 +186,7 @@ def test_run_turn_happy_path():
     saved = orchestrator.run
     orchestrator.run = fake_run
     try:
-        engine = SoloEngine([], {"t1": {}})
+        engine = AnetLoop([], {"t1": {}})
         result = asyncio.run(engine.run_turn("thread1", store, "hi"))
     finally:
         orchestrator.run = saved
@@ -200,7 +218,7 @@ def test_history_window_no_summary():
     saved = orchestrator.run
     orchestrator.run = fake_run
     try:
-        engine = SoloEngine([], {})
+        engine = AnetLoop([], {})
         asyncio.run(engine.run_turn("t", store, "new message"))
     finally:
         orchestrator.run = saved
@@ -227,7 +245,7 @@ def test_history_window_with_summary():
 
     saved_run = orchestrator.run
     orchestrator.run = fake_run
-    engine = SoloEngine([], {})
+    engine = AnetLoop([], {})
     engine._maintain_summary = fake_maintain_summary
     try:
         asyncio.run(engine.run_turn("t", store, "new message"))
@@ -251,7 +269,7 @@ def test_run_turn_error_path_still_persists():
     saved = orchestrator.run
     orchestrator.run = fake_run
     try:
-        engine = SoloEngine([], {})
+        engine = AnetLoop([], {})
         result = asyncio.run(engine.run_turn("t", store, "hi"))
     finally:
         orchestrator.run = saved
@@ -271,7 +289,7 @@ def test_run_turn_empty_reply_falls_back_to_done():
     saved = orchestrator.run
     orchestrator.run = fake_run
     try:
-        engine = SoloEngine([], {})
+        engine = AnetLoop([], {})
         result = asyncio.run(engine.run_turn("t", store, "hi"))
     finally:
         orchestrator.run = saved
@@ -281,36 +299,49 @@ def test_run_turn_empty_reply_falls_back_to_done():
 
 # ── 7. Engine selection (module-level equivalents of _make_engine's logic) ──
 
-def test_active_engine_accepts_solo():
+def test_active_engine_accepts_anet():
+    import anet.cli.app as app
+    import anet.core.config_loader as cl
+    saved = cl.load
+    cl.load = lambda: {"orchestration": {"engine": "anet"}}
+    try:
+        assert app._active_engine() == "anet"
+    finally:
+        cl.load = saved
+
+
+def test_active_engine_maps_legacy_solo_to_anet():
+    """`engine: solo` is the pre-rename spelling — it must still start the main
+    loop, not fall through to adaptorch."""
     import anet.cli.app as app
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {"orchestration": {"engine": "solo"}}
     try:
-        assert app._active_engine() == "solo"
+        assert app._active_engine() == "anet"
     finally:
         cl.load = saved
 
 
-def test_active_engine_unknown_falls_back_to_solo():
+def test_active_engine_unknown_falls_back_to_anet():
     import anet.cli.app as app
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {"orchestration": {"engine": "bogus"}}
     try:
-        assert app._active_engine() == "solo"
+        assert app._active_engine() == "anet"
     finally:
         cl.load = saved
 
 
-def test_active_engine_defaults_to_solo_when_unset():
-    """Solo is the front door: no orchestration block means solo, not adaptorch."""
+def test_active_engine_defaults_to_anet_when_unset():
+    """The main loop is the front door: no orchestration block means anet."""
     import anet.cli.app as app
     import anet.core.config_loader as cl
     saved = cl.load
     cl.load = lambda: {}
     try:
-        assert app._active_engine() == "solo"
+        assert app._active_engine() == "anet"
     finally:
         cl.load = saved
 
@@ -324,4 +355,4 @@ if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):
             f(); print(f"  ok  {n}")
-    print("PASS: solo")
+    print("PASS: anet_loop")
