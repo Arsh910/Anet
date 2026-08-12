@@ -16,8 +16,9 @@ import asyncio
 import hashlib
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
+from uuid import uuid4
 
 from anet.core import agent_runner
 from anet.core.context import on_confirm as _confirm_var, on_output as _output_var, is_cancelled as _is_cancelled
@@ -167,7 +168,11 @@ def _message_to_dict(message) -> dict:
     Preserves provider-specific extra fields (e.g. Gemini's thought_signature)
     so that thinking models don't reject the looped-back message.
     """
-    d: dict = {"role": "assistant", "content": message.content}
+    # `content` is normalised to "" rather than left as None: this message is
+    # persisted and replayed verbatim next turn, and the store round-trips a
+    # missing content as "". Sending None once and "" forever after would break
+    # the byte-stable prefix the provider cache keys on.
+    d: dict = {"role": "assistant", "content": message.content or ""}
 
     # Preserve extra fields on the top-level message (e.g. Gemini reasoning content)
     if hasattr(message, "model_extra") and message.model_extra:
@@ -292,6 +297,20 @@ def _seal_dangling_tool_calls(msgs: list[dict]) -> list[dict]:
     return out
 
 
+def _trajectory(messages: list[dict], text: str) -> list[dict]:
+    """The turn's messages, ready to be persisted and replayed verbatim next turn.
+
+    Drops the system prompt (rebuilt every turn — see the `date_ctx` comment), seals
+    any tool_calls a mid-loop break left unanswered (an orphan is a hard provider
+    error on replay), and records the answer actually returned, which the loop
+    itself never appends.
+    """
+    msgs = _seal_dangling_tool_calls(messages)
+    if text:
+        msgs.append({"role": "assistant", "content": text})
+    return msgs[1:]
+
+
 async def _final_answer(agent: dict, messages: list[dict], on_status: Callable) -> str:
     """One tools-disabled model call to salvage a coherent answer from an exhausted
     or stuck loop. Empty tool_map → no schemas offered → the model must reply in text."""
@@ -307,11 +326,85 @@ async def _final_answer(agent: dict, messages: list[dict], on_status: Callable) 
         return ""
 
 
+# ── Write-time offload: the file system as the overflow context ────────────────
+# A bulky tool result is resent on every later step of the loop. The fix that
+# keeps the prompt cache intact is to make the message small AT BIRTH: write the
+# full output to a scratch file, and put a head preview plus the path in the
+# message. Nothing rewrites the message afterwards, so the prefix stays
+# byte-identical and every later step reads it back at cache price (~0.1x).
+#
+# This is strictly better than pruning after the fact: the data isn't lost, and
+# recovering it costs one file read instead of re-running the tool (more tokens,
+# and side effects for anything that isn't read-only).
+
+_OFFLOAD_MIN_CHARS  = 2500   # results bigger than this go to a file
+_OFFLOAD_HEAD_CHARS = 1200   # inline preview kept in the message
+
+# Tools whose results must stay inline whatever their size: their output IS the
+# interaction (a user's answer, the todo list, a memory record) rather than bulk
+# data the model can go read later.
+_NO_OFFLOAD_TOOLS: set[str] = {"ask_user", "todo_tool", "memory_tool"}
+
+_OFFLOAD_KEEP_DAYS = 14      # scratch files older than this are swept at startup
+
+
+def _offload_result(tool_name: str, result_str: str) -> str:
+    """Write an oversized tool result to a scratch file; return the message
+    content that replaces it (head preview + pointer).
+
+    Never raises — on any failure the original string comes back unchanged.
+    Inline beats lost.
+    """
+    try:
+        from anet.core import paths
+        day = paths.home() / "tool_offload" / datetime.now().strftime("%Y-%m-%d")
+        day.mkdir(parents=True, exist_ok=True)
+        path = day / f"{tool_name}-{uuid4().hex[:8]}.txt"
+        path.write_text(result_str, encoding="utf-8")
+    except Exception as exc:
+        print(f"[orchestrator] offload failed for '{tool_name}': {exc}", file=sys.stderr)
+        return result_str
+
+    return json.dumps({
+        "offloaded": True,
+        "head": result_str[:_OFFLOAD_HEAD_CHARS],
+        "chars_total": len(result_str),
+        "full_output_file": str(path),
+        "note": "Full output saved to this file. Read it with file_tool "
+                "read_file/read_lines if the head is not enough.",
+    })
+
+
+def sweep_offload_dir(keep_days: int = _OFFLOAD_KEEP_DAYS) -> None:
+    """Delete offload date-directories older than `keep_days`. Called once at
+    startup; best-effort, silent. No background job, no config — the files are
+    scratch, and a session only needs the ones it wrote."""
+    try:
+        from anet.core import paths
+        root = paths.home() / "tool_offload"
+        if not root.is_dir():
+            return
+        cutoff = (datetime.now() - timedelta(days=keep_days)).strftime("%Y-%m-%d")
+        for day in root.iterdir():
+            if day.is_dir() and day.name < cutoff:
+                for f in day.iterdir():
+                    f.unlink(missing_ok=True)
+                day.rmdir()
+    except Exception:
+        pass
+
+
 # ── Cheap trajectory prune (no LLM) ──────────────────────────────────────────────
-# A bulky tool result is resent to the model on EVERY later step. This replaces
-# old, large tool-result content with a short placeholder — no model call (unlike
-# diet.py's reflect, which is why this can be always-on). Self-limiting: a no-op
-# until a task accumulates more than the protected tail of tool messages.
+# Predates write-time offload and is now a fallback for one case: providers that
+# do NOT serve prompt-cached input. Rewriting message k in place invalidates the
+# cached prefix for everything after it, so on a caching provider this "saves"
+# the pruned chars and re-bills the whole suffix at full price — net-negative.
+# Gated on `_reduce_on` in run(); see `context.reduce`.
+#
+# It replaces old, large tool-result content with a short placeholder — no model
+# call (unlike diet.py's reflect, which is why this can be always-on when it runs
+# at all). Self-limiting: a no-op until a task accumulates more than the
+# protected tail of tool messages.
 # ponytail: heuristic tail-protect; if it ever prunes something still needed, the
 # placeholder tells the model to re-run the tool, and it can be config-gated later.
 _PRUNE_MIN_CHARS = 800      # only bulky results are worth pruning
@@ -337,6 +430,47 @@ def prune_old_tool_results(messages: list[dict], base_len: int) -> int:
         saved += len(content) - len(_PRUNE_PLACEHOLDER)
         messages[i]["content"] = _PRUNE_PLACEHOLDER
     return saved
+
+
+# ── Plan recitation (goal-drift guard) ─────────────────────────────────────────
+# On a long loop the model drifts from a goal stated forty messages ago — the
+# objective falls out of recent attention and the agent wanders, then spends
+# thousands of tokens recovering. Re-APPENDING the plan near the tail every few
+# steps pulls it back into the recent window for a few hundred tokens.
+#
+# Append-only by construction: this adds a message, it never edits one, so the
+# cached prefix survives (unlike the prune/diet passes above). Self-limiting: an
+# agent with no todo list never triggers it, so short tasks pay nothing.
+
+_RECITE_EVERY = 10   # steps between checkpoints
+
+
+def _render_todos() -> str:
+    """Compact checklist of the current todo state, or '' if there is none."""
+    try:
+        from anet.core import todo_state
+        items = todo_state.get_todos()
+    except Exception:
+        return ""
+    return "\n".join(
+        f"[{'x' if i.get('status') == 'completed' else ' '}] "
+        f"{(i.get('content') or '').strip()}"
+        for i in items if (i.get("content") or "").strip()
+    )
+
+
+def _recite(messages: list[dict], user_message: str) -> None:
+    """Append a progress checkpoint restating the task and the todo state."""
+    todos = _render_todos()
+    if not todos:
+        return
+    messages.append({"role": "user", "content": (
+        "[progress checkpoint — not a new instruction]\n"
+        f"Original task: {user_message[:600]}\n"
+        f"Todo state:\n{todos}\n"
+        "Continue with the next incomplete item. If everything is done, stop "
+        "and give your final answer."
+    )})
 
 
 # ── Main loop ──────────────────────────────────────────────────────────────────
@@ -405,12 +539,32 @@ async def run(
     _diet_cfg = _diet.config()
     _diet_base_len = len(messages)
 
+    # ── Reduction policy ──────────────────────────────────────────────────────
+    # In-place trajectory reduction (prune, diet) trades resent tokens for a
+    # broken cache prefix. That trade only pays on a provider with no prompt
+    # cache. "auto" decides per agent; "always"/"never" override.
+    _ctx_cfg = {}
+    try:
+        from anet.core.config_loader import load as _load_cfg
+        _ctx_cfg = (_load_cfg() or {}).get("context") or {}
+    except Exception:
+        pass
+    _reduce_on = {"always": True, "never": False}.get(
+        str(_ctx_cfg.get("reduce", "auto")).lower(),
+        not agent_runner.caching_likely(agent),
+    )
+    try:
+        _offload_min = int(_ctx_cfg.get("offload_min_chars", _OFFLOAD_MIN_CHARS))
+    except Exception:
+        _offload_min = _OFFLOAD_MIN_CHARS   # 0 disables offloading entirely
+
     last_text: str = ""
     last_tool_result: str = ""
     offloaded: dict | None = None
     _cycle_window: list[str] = []   # sliding window of recent call signatures
     _stuck = False
     _cancelled = False
+    _last_recite_len = 0            # message count at the last plan recitation
 
     # ── Skill creation tracking ───────────────────────────────────────────────
     _total_tool_calls = 0
@@ -433,7 +587,8 @@ async def run(
         except Exception as exc:
             on_status(f"[error] model call failed: {exc}")
             text = last_text or f"An error occurred while contacting the model: {exc}"
-            return {"text": text, "task_id": None, "poll_path": "", "result_key": ""}
+            return {"text": text, "task_id": None, "poll_path": "", "result_key": "",
+                    "trajectory": _trajectory(messages, text)}
 
         # ── Plain-text response → done (natural termination) ──────────────────
         if not response_message.tool_calls:
@@ -579,6 +734,18 @@ async def run(
 
             _prev_failed = isinstance(result, dict) and "error" in result
             result_str = json.dumps(result)
+
+            # Offload bulk BEFORE appending, so the message is final from birth.
+            # Errors are never offloaded: a failure the model can't fully read is
+            # a failure it can't fix, and they're small anyway.
+            if (
+                _offload_min > 0
+                and len(result_str) > _offload_min
+                and not _prev_failed
+                and effective not in _NO_OFFLOAD_TOOLS
+            ):
+                result_str = _offload_result(effective, result_str)
+
             last_tool_result = result_str
             messages.append(
                 {
@@ -592,15 +759,28 @@ async def run(
             break
 
         # ── Trajectory reduction ──────────────────────────────────────────
-        # Cheap no-LLM pass first: clear stale bulky tool outputs so they stop
-        # being resent every step. Always on, self-limiting, protects the tail.
-        prune_old_tool_results(messages, _diet_base_len)
+        # Both passes REWRITE already-sent messages, which costs the cached
+        # prefix from that point on — so they only run when this agent's
+        # provider gives us no cache to lose. Write-time offload above already
+        # keeps the bulk out; this is the uncached-provider path.
+        if _reduce_on:
+            # Cheap no-LLM pass first: clear stale bulky tool outputs so they
+            # stop being resent every step. Self-limiting, protects the tail.
+            prune_old_tool_results(messages, _diet_base_len)
         # Then the LLM reflect (diet) rewrites one EARLIER step for a smarter
         # takeaway. Best-effort: no-op if disabled or if anything goes wrong.
-        if _diet_cfg["enabled"]:
+        if _reduce_on and _diet_cfg["enabled"]:
             await _diet.maybe_reduce(
                 messages, _diet_base_len, user_message, on_status, _diet_cfg
             )
+
+        # ── Plan recitation ───────────────────────────────────────────────
+        # Last thing in the step, so the checkpoint sits at the very tail of the
+        # context the next model call sees. The length guard makes two in a row
+        # impossible if a step somehow appends nothing.
+        if iteration % _RECITE_EVERY == 0 and len(messages) > _last_recite_len:
+            _recite(messages, user_message)
+            _last_recite_len = len(messages)
     else:
         # Safety cap hit — model never stopped calling tools. Salvage a coherent
         # answer instead of dumping raw trajectory.
@@ -615,6 +795,7 @@ async def run(
             "task_id":    offloaded.get("task_id") if offloaded else None,
             "poll_path":  offloaded.get("poll_path", "") if offloaded else "",
             "result_key": offloaded.get("result_key", "") if offloaded else "",
+            "trajectory": _trajectory(messages, text),
         }
 
     if _stuck:
@@ -628,14 +809,17 @@ async def run(
             "task_id":    offloaded.get("task_id") if offloaded else None,
             "poll_path":  offloaded.get("poll_path", "") if offloaded else "",
             "result_key": offloaded.get("result_key", "") if offloaded else "",
+            "trajectory": _trajectory(messages, text),
         }
 
     if _cancelled:
+        text = last_text or last_tool_result or "[stopped by user]"
         return {
-            "text":       last_text or last_tool_result or "[stopped by user]",
+            "text":       text,
             "task_id":    offloaded.get("task_id") if offloaded else None,
             "poll_path":  offloaded.get("poll_path", "") if offloaded else "",
             "result_key": offloaded.get("result_key", "") if offloaded else "",
+            "trajectory": _trajectory(messages, text),
         }
 
     # ── Skill creation trigger (background, non-blocking) ────────────────────
@@ -670,4 +854,5 @@ async def run(
         "task_id":    offloaded.get("task_id") if offloaded else None,
         "poll_path":  offloaded.get("poll_path", "") if offloaded else "",
         "result_key": offloaded.get("result_key", "") if offloaded else "",
+        "trajectory": _trajectory(messages, text),
     }

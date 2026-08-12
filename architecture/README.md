@@ -9,28 +9,72 @@ Internals and design of ANet. For installation and day-to-day usage, see the
 
 ## Request lifecycle
 
-ANet routes every request through **AdaptOrch** — a task-adaptive engine (the
-"manager") that decomposes the request into a subtask DAG, measures the graph's
-shape, and picks the execution topology that fits it. Each subtask runs an agent
-with its own model, its own tools, and its own job. This is the **sole**
-orchestration engine (the earlier planner/executor/checker engine was retired).
+Every turn goes through **AnetLoop** (`anet/core/anet_loop.py`) — the front door.
+One generalist agent, one pass through the standard agent loop: it sees the
+persona, the conversation window, and a curated toolset, then answers or calls
+tools until done. No decomposition, no routing, no synthesis up front, so a
+turn that needs none of that pays for none of it (AdaptOrch's decomposer spends
+~720 tokens classifying "hi" before any work starts).
 
 ```mermaid
 flowchart TD
-    U(["You — natural-language request"]) --> D{"Manager · Decompose"}
+    U(["You — natural-language request"]) --> L["AnetLoop · one agent loop"]
+    L -->|"answers directly"| O(["Reply"])
+    L -->|"tool calls"| T[("Tools · file / shell / web / code_intel")]
+    T --> L
+    L -->|"needs a specialist"| SP["spawn_tool · one sub-agent<br/>read_only=true for research"]
+    L -->|"genuinely multi-part"| OR["orchestrate_tool → AdaptOrch / QweenBee"]
+    SP --> L
+    OR --> L
+```
+
+**Delegation is opt-in, per turn, never forced.** The prompt states the ladder
+and tells the agent to stop at the first rung that fits:
+
+1. **Do it yourself** — most tasks are a few tool calls, and delegating one of
+   those costs far more time and tokens than running it.
+2. **`spawn_tool`** — one piece of work needing a specialist's skills. Pass
+   `read_only=true` for research/analysis: the sub-agent is handed a tool_map
+   filtered to read/search tools, so it *structurally* cannot write. That makes
+   it a context firewall — it explores widely and returns a compressed report.
+3. **`orchestrate_tool`** — a genuinely large problem with several interdependent
+   parts. Runs a full decompose-plan-execute-synthesise pipeline, so it is the
+   most expensive option and never the answer for a task that is one command.
+
+---
+
+## Orchestration engines (opt-in)
+
+**AdaptOrch** is what `orchestrate_tool` spins up by default (`delegate_engine`);
+it can also be made the front door with `orchestration.engine: adaptorch`. It
+decomposes the request into a subtask DAG, measures the graph's shape, and picks
+the execution topology that fits.
+
+```mermaid
+flowchart TD
+    U(["Task from orchestrate_tool"]) --> D{"Manager · Decompose"}
     D -->|"greeting / trivial"| R(["Direct reply"])
     D -->|"real task"| G["Build subtask DAG · compute ω / δ / γ"]
     G --> RT{"Route · Algorithm 1"}
+    RT -->|"chain ω=1, or 1 node"| C["Collapse → ONE agent loop<br/>with an ordered plan"]
     RT -->|"wide, low coupling"| P["τ_P parallel"]
-    RT -->|"deep chain"| SQ["τ_S sequential"]
     RT -->|"coordination"| H["τ_H hierarchical"]
     RT -->|"mixed"| X["τ_X hybrid · layered"]
     P --> SY["Synthesize · Algorithm 2"]
-    SQ --> SY
     H --> SY
     X --> SY
-    SY --> O(["Final reply — streamed"])
+    C --> O(["Final reply"])
+    SY --> O
 ```
+
+**Chain collapse.** A pure chain has ω=1 — no parallelism to buy. Running it as N
+agent loops would pay N system prompts, N tool-schema payloads and N cold caches,
+and hand each step only a truncated *text* summary of its predecessor instead of
+the real tool results. So the coordinator executes a τ_S chain (and any one-node
+DAG) as a **single** agent loop with the subtasks as an ordered plan, and skips
+synthesis entirely. The router is untouched — τ_S remains a correct
+classification, still logged for the learned-routing dataset; only its execution
+changed.
 
 Five phases (each emits a live status line; per-phase tokens are tracked):
 
@@ -58,40 +102,70 @@ flowchart LR
     subgraph CLI["CLI · main.py"]
         IN["Prompt + slash commands"]
     end
-    subgraph ENG["Engine · AdaptOrch/coordinator.py (BaseEngine)"]
+    subgraph FD["Front door · anet_loop.py (BaseEngine)"]
+        AL["AnetLoop.run_turn — window + persona + curated tools"]
+    end
+    subgraph ENG["Orchestration engines (opt-in) · AdaptOrch / QweenBee"]
         DE["Decompose"] --> DG["DAG · ω/δ/γ"] --> RO["Route"] --> EX["Execute"] --> SY["Synthesize"]
     end
     subgraph RUN["Agent loop · orchestrator.py + agent_runner"]
-        LOOP["Agentic loop · cycle detection"]
+        LOOP["Agentic loop · cycle detection · offload · recitation"]
     end
 
-    IN --> DE
-    SY --> IN
+    IN --> AL
+    AL --> IN
+    AL --> LOOP
+    AL -->|"orchestrate_tool"| DE
+    SY --> AL
     EX --> LOOP
     LOOP --> TOOLS[("Built-in tools<br/>+ ExTools")]
     LOOP --> MCP[("MCP servers<br/>(from the active pack)")]
-    ENG --> STORE[("conversations.db<br/>shared, keyed by thread")]
+    AL --> STORE[("conversations.db<br/>full trajectories, keyed by thread")]
     RUN --> MEM[("RecMem<br/>(Chroma + fastembed)")]
     RUN --> SK[("skills/<br/>learned procedures")]
 ```
 
 | Module | Responsibility |
 |---|---|
-| `anet/core/engine_base.py` | **BaseEngine** — engine-agnostic infra every engine inherits: per-thread state, rolling-summary maintenance (short-term memory), the persistence helper, shared manager-model resolution |
-| `anet/core/AdaptOrch/coordinator.py` | **AdaptOrchEngine** — the **sole** orchestration engine (subclasses `BaseEngine`); `run_turn` drives the five phases, emits per-phase status, and streams the answer. A hard pipeline error surfaces as a clean error result — there is no legacy fallback |
+| `anet/core/anet_loop.py` | **AnetLoop** — the front door. One generalist agent per turn; replays the persisted trajectory as history, persists the new one append-only, and delegates only when the task asks for it |
+| `anet/core/engine_base.py` | **BaseEngine** — engine-agnostic infra every engine inherits: per-thread state, short-term memory (threshold compaction / legacy rolling window), the persistence helper, shared manager-model resolution |
+| `anet/core/AdaptOrch/coordinator.py` | **AdaptOrchEngine** — an opt-in orchestration engine (subclasses `BaseEngine`); `run_turn` drives the five phases, collapsing chains and one-node DAGs into a single agent loop. A hard pipeline error surfaces as a clean error result — there is no legacy fallback |
 | `anet/core/AdaptOrch/{dag,decomposer,router,executors,synthesizer,stage_models}` | **AdaptOrch** phases — decompose → DAG metrics ω/δ/γ → topology router (Algorithm 1) → parallel/sequential/hierarchical/hybrid executors → adaptive synthesis (Algorithm 2, the 5-operator dispatcher). `stage_models` resolves each stage's model. Each `run_subtask` runs an agent via the shared orchestrator loop |
 | `anet/core/orchestrator.py` | The agentic loop for one agent: model ↔ tool-call iterations, cycle detection, confirmation gate, skill tracking. Shared — runs every subtask and `spawn_tool` |
 | `anet/core/agent_runner.py` | One model call; provider dispatch (OpenAI-compatible, Anthropic, Vertex) |
 | `anet/core/tokens.py` | Per-turn token accounting — running total in the spinner, per-stage breakdown in the routing log |
 | `anet/AnetTools/toolsets.py` | Capability bundles + the COMMON baseline every agent inherits |
-| `anet/core/store.py` | `aiosqlite` conversation store — one shared DB keyed by `thread` |
-| `anet/core/context_window.py` | Short-term memory: the token-budgeted rolling-summary + verbatim-recent-turns window (pure logic; driven by `BaseEngine._maintain_summary`) |
+| `anet/core/store.py` | `aiosqlite` conversation store — one shared DB keyed by `thread`. Rows are FULL messages: the `meta` column carries `tool_calls` / `tool_call_id` / provider extras, so a trajectory round-trips unchanged. `load_visible()` is the text-only view for humans |
+| `anet/core/context_window.py` | Short-term memory: threshold compaction and the legacy token-budgeted window, turn-boundary snapping, token accounting (pure logic; driven by `BaseEngine._maintain_summary`) |
 | `anet/core/memory_store/` | Long-term memory — a **backend-pluggable** package: re-exports `recmem_store` (default) or `mem0_store`, selected by `memory.backend` |
 | `anet/memory/recmem/` + `anet/memory/adapters.py` | Native **RecMem** engine (subconscious → episodic → semantic, recurrence-triggered consolidation) + its fastembed / chromadb / LLM provider adapters |
 | `anet/core/skill_manager.py` | Self-improving skills — search, create, curate |
 | `anet/core/mcp_loader.py` | MCP server lifecycle (launch, list tools, keep alive) |
 | `anet/core/ex_loader.py` | Load ExTools/ExAgents from `exanet.config.yaml` |
 | `anet/cli/banner.py` | Animated startup banner + README image export |
+
+---
+
+## Context & token efficiency
+
+One rule underpins all of it: **on a provider that serves prompt-cached input,
+never mutate a message after it enters the transcript.** Caches key on
+byte-identical prefixes, so rewriting message *k* re-bills everything after it at
+full price — the "saving" costs more than the resend it avoided, since cached
+input reads at roughly 0.1×.
+
+| Mechanism | What it does | Config |
+|---|---|---|
+| **Full-trajectory persistence** | The whole turn — the user message as sent, every tool call, every tool result, the reply — is stored and replayed verbatim next turn. The agent keeps what it already read and ran instead of re-deriving it, and the replayed prefix is a cache hit rather than fresh input | — |
+| **Threshold compaction** | The transcript stays verbatim until it passes a fraction of the model's window, then **one** call folds the old portion into a rich summary and the last few turns stay verbatim. Between compactions the prefix does not move at all | `context.mode` (`full` / `window`), `window_tokens`, `compact_ratio`, `keep_tail_turns` |
+| **Write-time offload** | A tool result over the threshold is written to `<home>/tool_offload/<date>/` *as it is produced*; the message carries a head preview plus the path and is never rewritten. Restorable with one `file_tool` read — no re-running the tool | `context.offload_min_chars` (0 disables) |
+| **Cache-gated reduction** | The older in-place passes (prune, AgentDiet reflect) only run when the provider gives us no cache to lose — the right mechanism for local/uncached models, the wrong one everywhere else | `context.reduce` (`auto` / `always` / `never`) |
+| **Plan recitation** | Every 10 steps of a long loop, the task and todo state are **appended** near the tail, pulling the goal back into recent attention. Append-only, and silent for agents with no todos | — |
+| **Cheap auxiliary models** | Compression, skill writing, memory consolidation, diet reflection and decomposition default to a flash-class model instead of inheriting the manager's. Only the doer loop needs the strong one | `orchestration.{compress,skills,memory,diet,decomposer}` |
+
+`context.mode: window` keeps the legacy behaviour — a small verbatim window plus
+a rolling summary rebuilt on every overflow. That is the right choice for a local
+model with no prompt cache, where a resent token costs full price.
 
 ---
 
@@ -121,15 +195,20 @@ flowchart TD
     EPI -->|"recalled next session"| KNOW["Manager already knows you"]
 ```
 
-- **Short-term memory (rolling window)** — each turn the model is given a
-  **token-budgeted** view of the conversation (`context_window.py`, driven by
-  `BaseEngine._maintain_summary`): a **rolling summary** of older turns plus as many
-  recent turns as fit `context.recent_tokens` (default 3000), with the last
-  `min_recent` always kept verbatim. When turns overflow the budget the summary is
-  updated automatically (one LLM call, only then) and persisted per-thread, so it
-  survives `/session` switches and `--resume`. The AdaptOrch decomposer and its
-  executors reason over **summary + verbatim recent turns** (`render_for_prompt`),
-  not the summary alone. `/forget` and `/compress` are manual overrides.
+- **Short-term memory (threshold compaction)** — each turn the model is given the
+  conversation verbatim (`context_window.py`, driven by
+  `BaseEngine._maintain_summary`). It stays verbatim until it passes
+  `compact_ratio` of `window_tokens` (default 0.75 × 120k), at which point **one**
+  LLM call folds everything but the last `keep_tail_turns` user turns into a
+  durable summary. Both the summary and the boundary are persisted per-thread, so
+  they survive `/session` switches and `--resume` — and between compactions
+  neither moves, which is what keeps the prompt prefix cacheable. Boundaries
+  always land on a turn start, so a tool result is never orphaned from the call
+  that produced it. `context.mode: window` restores the old rolling-summary
+  behaviour for uncached local models. The AdaptOrch decomposer and its executors
+  reason over **summary + verbatim recent turns** (`render_for_prompt`, text-only
+  and capped so the bigger verbatim region can't balloon a stage prompt), not the
+  summary alone. `/forget` and `/compress` are manual overrides.
 - **Long-term memory (RecMem, the default backend)** — a native **3-tier
   recurrence memory** (`anet/memory/recmem/`): raw interactions land in the
   **subconscious** (a cheap embedding buffer, no LLM). Every `incremental_interval`

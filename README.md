@@ -186,14 +186,30 @@ Add keys to `.env`. For Vertex AI, run `gcloud auth application-default login` o
 orchestration:
   engine: anet          # anet (default) · adaptorch · qweenbee — or use /settings
   delegate_engine: adaptorch   # what orchestrate_tool spins up when it delegates
+  # anet:
+  #   style: react      # react (default) · codeact — see below
+
+context:
+  mode: full            # full (default) · window — see below
+  window_tokens: 120000 # assumed model context size, for budgeting
+  compact_ratio: 0.75   # compact once the transcript passes this fraction of it
+  keep_tail_turns: 3    # user turns kept verbatim after a compaction
+  offload_min_chars: 2500  # bigger tool results go to a file (0 disables)
+  reduce: auto          # auto · always · never — in-place trajectory trimming
 
 # Trim stale tool output from long tool-loops (all engines). Off by default.
 diet:
   enabled: true
-  model: openai/gpt-5.4-mini   # use a CHEAP model; defaults to the manager model
+  model: openai/gpt-5.4-mini   # use a CHEAP model; defaults to the `diet` stage
 ```
 
-**anet** is the main agent loop and the default: one agent that answers directly and reaches for an orchestration engine only when it decides a problem needs one. Set `engine` to **adaptorch** or **qweenbee** instead if you want every turn decomposed up front. `diet` is orthogonal — it pays off on long tool-heavy tasks (a `code_agent` working through a repo) and stays dormant on short chats. Its cost shows up as a `diet` stage in the token footer.
+**anet** is the main agent loop and the default: one agent that answers directly and reaches for an orchestration engine only when it decides a problem needs one. Set `engine` to **adaptorch** or **qweenbee** instead if you want every turn decomposed up front.
+
+**Context.** The whole turn — tool calls, tool results, the reply — is persisted and replayed verbatim next turn, so the agent keeps what it already read instead of re-deriving it, and the replayed prefix hits the provider's prompt cache (~0.1× the price of fresh input). It stays verbatim until it passes `compact_ratio` of `window_tokens`, at which point **one** call folds the old portion into a summary; between compactions the prefix does not move at all. Tool results over `offload_min_chars` are written to a scratch file the moment they're produced — the message keeps a preview and the path, and is never rewritten. `reduce: auto` keeps the older in-place trimming for providers with no cache to lose; `mode: window` restores the previous small-window + rolling-summary behaviour, which is the right choice for a local uncached model.
+
+**Auxiliary models.** Compression, skill writing, memory consolidation, diet reflection and decomposition default to a cheap flash-class model rather than inheriting `manager` — override any of them under `orchestration.<stage>`. They show up as their own stages in the token footer.
+
+**`style: codeact`** ([CodeAct](https://arxiv.org/abs/2402.01030)) tells the loop to prefer one `code_execution` script that composes several related file/data operations over many single-step tool calls — ~30% fewer actions in the paper. `code_execution` stays confirm-gated either way.
 
 ---
 

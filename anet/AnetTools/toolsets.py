@@ -43,7 +43,32 @@ TOOLSETS: dict[str, list[str]] = {
     "web":        ["web_search", "web_fetch", "download_file"],
     "desktop":    ["open_app"],
     "verify":     ["checker"],
+    "research":   ["web_search", "web_fetch", "grep_tool", "glob_tool"],
 }
+
+
+# ── Read-only delegation ───────────────────────────────────────────────────────
+# A research sub-agent should be structurally unable to write, not merely told not
+# to: parallel writers make conflicting implicit decisions that nobody reconciles
+# (Cognition, "Don't Build Multi-Agents"), and a read-only sub-agent doubles as a
+# context firewall — it explores widely and returns a compressed report.
+#
+# Whole-tool granularity only. `file_tool` is absent even though its read actions
+# are harmless: the same tool also writes, deletes and moves. `memory_tool`,
+# `spawn_tool` and `orchestrate_tool` are absent so a background researcher can't
+# mutate memory or nest further delegation, and `ask_user` because nothing should
+# block on a human behind the parent agent's back.
+
+READ_ONLY_SAFE = {
+    "grep_tool", "glob_tool", "web_search", "web_fetch",
+    "lsp_tool", "diagnose_tool", "todo_tool", "checker",
+}
+
+
+def strip_writes(tool_names: list[str]) -> list[str]:
+    """Filter a tool list down to read/inspect tools (for read-only sub-agents).
+    Order-preserving."""
+    return [t for t in (tool_names or []) if t in READ_ONLY_SAFE]
 
 
 def expand_toolsets(names: list[str]) -> list[str]:

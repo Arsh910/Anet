@@ -54,6 +54,15 @@ SCHEMA: dict = {
                         "(file paths, prior findings, constraints)."
                     ),
                 },
+                "read_only": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true for research/exploration tasks. The sub-agent gets "
+                        "only read/search tools — it cannot edit files or run commands. "
+                        "Prefer true whenever the task is 'find out / analyze / compare' "
+                        "rather than 'change something'."
+                    ),
+                },
             },
             "required": ["agent", "task"],
         },
@@ -113,6 +122,17 @@ async def run(params: dict) -> dict:
     if context:
         message = f"{task}\n\nContext from parent agent:\n{context}"
 
+    # Read-only delegation: the sub-agent doesn't just get TOLD not to write, it
+    # is handed a tool_map it cannot write with. The prompt line is there so it
+    # reports findings instead of stalling on a tool it can no longer see.
+    tool_map = _tool_map
+    if params.get("read_only"):
+        from anet.AnetTools.toolsets import strip_writes
+        allowed = strip_writes(agent_cfg.get("tools") or [])
+        agent_cfg = {**agent_cfg, "tools": allowed}
+        tool_map = {k: v for k, v in _tool_map.items() if k in allowed}
+        message += "\n\nYou are read-only: report findings; do not attempt changes."
+
     from anet.core import orchestrator
     from anet.core.context import on_status as _status_var
 
@@ -121,7 +141,7 @@ async def run(params: dict) -> dict:
     try:
         result = await orchestrator.run(
             agent=agent_cfg,
-            tool_map=_tool_map,
+            tool_map=tool_map,
             user_message=message,
             history=[],
             on_status=_status_var.get(),

@@ -1,4 +1,14 @@
-"""store.py — Lightweight SQLite conversation store (replaces LangGraph AsyncSqliteSaver)."""
+"""store.py — Lightweight SQLite conversation store (replaces LangGraph AsyncSqliteSaver).
+
+Stores FULL messages, not just role/content: the `meta` column carries every
+other field of a message (tool_calls, tool_call_id, provider extras like
+Gemini's thought_signature). That is what lets the main loop persist a turn's
+whole trajectory and replay it byte-identically next turn — the agent keeps
+what it already read/ran instead of re-deriving it, and the replayed prefix is
+a provider cache hit rather than fresh input tokens.
+"""
+
+import json
 
 import aiosqlite
 
@@ -18,9 +28,18 @@ class ConversationStore:
                 id      INTEGER PRIMARY KEY AUTOINCREMENT,
                 thread  TEXT    NOT NULL,
                 role    TEXT    NOT NULL,
-                content TEXT    NOT NULL
+                content TEXT    NOT NULL,
+                meta    TEXT    NOT NULL DEFAULT ''
             )
         """)
+        # Migration for DBs created before `meta` existed — ALTER is the only way
+        # to add it to an existing table, and it throws once the column is there.
+        try:
+            await self._db.execute(
+                "ALTER TABLE messages ADD COLUMN meta TEXT NOT NULL DEFAULT ''"
+            )
+        except Exception:
+            pass
         # Rolling short-term summary per thread: `summary` folds in the oldest
         # `summarized_count` messages (a stable prefix count — the messages table is
         # append-only, so this index stays valid across turns and resumes).
@@ -42,13 +61,35 @@ class ConversationStore:
     # ── Read ──────────────────────────────────────────────────────────────────
 
     async def load(self, thread_id: str) -> list[dict]:
-        """Return all messages for a thread as [{"role": ..., "content": ...}]."""
+        """Return all messages for a thread as full provider-shaped dicts —
+        role/content plus whatever `meta` carried (tool_calls, tool_call_id, …)."""
         async with self._db.execute(
-            "SELECT role, content FROM messages WHERE thread = ? ORDER BY id",
+            "SELECT role, content, meta FROM messages WHERE thread = ? ORDER BY id",
             (thread_id,),
         ) as cur:
             rows = await cur.fetchall()
-        return [{"role": r[0], "content": r[1]} for r in rows]
+        out: list[dict] = []
+        for role, content, meta in rows:
+            m = {"role": role, "content": content}
+            if meta:
+                try:
+                    m.update(json.loads(meta))
+                except Exception:
+                    pass   # corrupt meta → still return the readable part
+            out.append(m)
+        return out
+
+    async def load_visible(self, thread_id: str) -> list[dict]:
+        """Only the messages a human should see: plain user/assistant text.
+        Drops tool results and the empty assistant messages that carry tool_calls,
+        so history shown in the UI (or handed to long-term memory) never turns
+        into a wall of raw tool JSON."""
+        return [
+            m for m in await self.load(thread_id)
+            if m.get("role") in ("user", "assistant")
+            and (m.get("content") or "").strip()
+            and not m.get("tool_calls")
+        ]
 
     async def message_count(self, thread_id: str) -> int:
         async with self._db.execute(
@@ -68,12 +109,28 @@ class ConversationStore:
 
     # ── Write ─────────────────────────────────────────────────────────────────
 
-    async def append(self, thread_id: str, role: str, content: str) -> None:
+    @staticmethod
+    def _split(message: dict) -> tuple[str, str, str]:
+        """(role, content, meta_json) — everything that isn't role/content is
+        JSON-encoded into meta so the message round-trips unchanged."""
+        role = message.get("role", "")
+        content = message.get("content") or ""
+        extra = {k: v for k, v in message.items() if k not in ("role", "content")}
+        # default=str: a provider extra that isn't JSON-native must not raise
+        # here — a half-written turn would leave an orphaned tool message in the
+        # history, which every provider rejects on the next replay.
+        return role, content, (json.dumps(extra, default=str) if extra else "")
+
+    async def append_message(self, thread_id: str, message: dict) -> None:
+        """Append one full message (any role, any extra fields)."""
         await self._db.execute(
-            "INSERT INTO messages (thread, role, content) VALUES (?, ?, ?)",
-            (thread_id, role, content),
+            "INSERT INTO messages (thread, role, content, meta) VALUES (?, ?, ?, ?)",
+            (thread_id, *self._split(message)),
         )
         await self._db.commit()
+
+    async def append(self, thread_id: str, role: str, content: str) -> None:
+        await self.append_message(thread_id, {"role": role, "content": content})
 
     async def set_summary(self, thread_id: str, summary: str, summarized_count: int) -> None:
         await self._db.execute(
@@ -93,8 +150,8 @@ class ConversationStore:
         await self._db.execute("DELETE FROM messages WHERE thread = ?", (thread_id,))
         for m in messages:
             await self._db.execute(
-                "INSERT INTO messages (thread, role, content) VALUES (?, ?, ?)",
-                (thread_id, m["role"], m["content"]),
+                "INSERT INTO messages (thread, role, content, meta) VALUES (?, ?, ?, ?)",
+                (thread_id, *self._split(m)),
             )
         await self._db.execute("DELETE FROM summaries WHERE thread = ?", (thread_id,))
         await self._db.commit()

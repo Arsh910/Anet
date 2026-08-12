@@ -22,12 +22,27 @@ import re
 _DEFAULT_MODEL = "gemini-2.5-flash"
 _DEFAULT_PROVIDER_NAME = "openrouter"
 
+# Auxiliary stages default to a CHEAP model rather than inheriting the (possibly
+# expensive) manager model. Compression, skill creation, memory consolidation,
+# diet reflection and decomposition are all summarisation-grade work — a
+# flash-class model does them fine at ~1/10 the price, and only the doer loop
+# genuinely needs the strong model. An explicit `orchestration.<stage>` entry
+# always wins; stages NOT listed here keep the manager fallback (the synthesizer
+# is deliberately absent — final-answer quality lives there).
+_CHEAP_STAGE_DEFAULTS: dict[str, tuple[str, str]] = {
+    "compress":   ("gemini-2.5-flash", "openrouter"),
+    "skills":     ("gemini-2.5-flash", "openrouter"),
+    "memory":     ("gemini-2.5-flash", "openrouter"),
+    "diet":       ("gemini-2.5-flash", "openrouter"),
+    "decomposer": ("gemini-2.5-flash", "openrouter"),
+}
+
 
 def stage_model(stage: str) -> tuple[str, str]:
     """Return (model, provider) for an orchestration stage.
 
-    Resolution: orchestration.<stage>.{model,provider} → manager.{model,provider}
-    → built-in defaults.
+    Resolution: orchestration.<stage>.{model,provider} → _CHEAP_STAGE_DEFAULTS
+    → manager.{model,provider} → built-in defaults.
     """
     try:
         from anet.core.config_loader import load
@@ -35,10 +50,13 @@ def stage_model(stage: str) -> tuple[str, str]:
     except Exception:
         cfg = {}
     stage_cfg = ((cfg.get("orchestration") or {}).get(stage) or {})
-    mgr = (cfg.get("manager") or {})
-    model = stage_cfg.get("model") or mgr.get("model") or _DEFAULT_MODEL
-    provider = stage_cfg.get("provider") or mgr.get("provider") or _DEFAULT_PROVIDER_NAME
-    return model, provider
+    fallback = _CHEAP_STAGE_DEFAULTS.get(stage)
+    if fallback is None:
+        mgr = (cfg.get("manager") or {})
+        fallback = (mgr.get("model") or _DEFAULT_MODEL,
+                    mgr.get("provider") or _DEFAULT_PROVIDER_NAME)
+    return (stage_cfg.get("model") or fallback[0],
+            stage_cfg.get("provider") or fallback[1])
 
 
 def build_stage_client(stage: str):

@@ -53,15 +53,45 @@ def _manager_client() -> tuple[AsyncOpenAI, str]:
     return AsyncOpenAI(api_key=api_key or "missing", base_url=cfg["base_url"], timeout=120), model
 
 
-def _context_settings() -> tuple[int, int]:
-    """(recent_tokens, min_recent) for the short-term window — how many tokens of
-    recent turns to keep verbatim, and the floor of recent messages always kept."""
+@dataclass(frozen=True)
+class ContextSettings:
+    """The `context:` block of anet.config.yaml, with code defaults.
+
+    `mode` picks the short-term memory strategy:
+      • "full"   — carry the transcript verbatim, compact once at a threshold.
+                   Byte-stable prefix between compactions, so provider caching
+                   pays for the resends. The default.
+      • "window" — the legacy small window + rolling summary. Still the right
+                   choice for local/uncached models, where a resent token costs
+                   full price and there is no cache to hit.
+    """
+    mode:            str   = "full"
+    window_tokens:   int   = 120_000   # assumed model context size for budgeting
+    compact_ratio:   float = 0.75      # compact past ratio * window_tokens
+    keep_tail_turns: int   = 3         # user turns left verbatim after compaction
+    recent_tokens:   int   = 3000      # window mode only
+    min_recent:      int   = 4         # window mode only
+
+
+def _context_settings() -> ContextSettings:
     try:
         from anet.core.config_loader import load
         cfg = load().get("context", {}) or {}
-        return int(cfg.get("recent_tokens", 3000)), int(cfg.get("min_recent", 4))
     except Exception:
-        return 3000, 4
+        return ContextSettings()
+    d = ContextSettings()
+    try:
+        mode = str(cfg.get("mode", d.mode)).lower()
+        return ContextSettings(
+            mode            = mode if mode in ("full", "window") else d.mode,
+            window_tokens   = int(cfg.get("window_tokens",   d.window_tokens)),
+            compact_ratio   = float(cfg.get("compact_ratio", d.compact_ratio)),
+            keep_tail_turns = int(cfg.get("keep_tail_turns", d.keep_tail_turns)),
+            recent_tokens   = int(cfg.get("recent_tokens",   d.recent_tokens)),
+            min_recent      = int(cfg.get("min_recent",      d.min_recent)),
+        )
+    except Exception:
+        return d
 
 
 # ── EngineResult ──────────────────────────────────────────────────────────────
@@ -114,15 +144,76 @@ class BaseEngine:
 
     async def _maintain_summary(self, store, thread_id: str,
                                 messages: list[dict]) -> tuple[str, int]:
-        """Keep the rolling summary current and return (summary, keep_from).
+        """Return (summary, keep_from): `messages[keep_from:]` go to the model
+        verbatim, everything before is covered by `summary`.
 
-        `messages[keep_from:]` are sent verbatim; everything before is covered
-        by `summary`. Summarisation fires only when turns overflow the
-        recent-token budget — typically once every several turns, not every turn.
+        Dispatches on `context.mode` — threshold compaction by default, the
+        legacy rolling window when a pack asks for it."""
+        cfg = _context_settings()
+        if cfg.mode == "window":
+            return await self._maintain_summary_window(store, thread_id, messages, cfg)
+        return await self._maintain_summary_full(store, thread_id, messages, cfg)
+
+    async def _maintain_summary_full(self, store, thread_id: str,
+                                     messages: list[dict],
+                                     cfg: ContextSettings) -> tuple[str, int]:
+        """Threshold compaction. Between compactions this is a pure read: the
+        SAME (summary, keep_from) comes back turn after turn, which is what keeps
+        the prompt prefix byte-stable and the provider cache hitting. Exactly one
+        LLM call happens, on the turn the threshold is crossed.
         """
         from anet.core import context_window as cw
 
-        recent_tokens, min_recent = _context_settings()
+        try:
+            summary, count = await store.get_summary(thread_id)
+        except Exception:
+            summary, count = "", 0
+        count = max(0, min(count, len(messages)))
+
+        should, new_keep = cw.plan_compaction(
+            messages, count, cfg.window_tokens, cfg.compact_ratio, cfg.keep_tail_turns,
+        )
+        if not should:
+            self._summaries[thread_id] = summary
+            return summary, count
+
+        self._notify("compacting conversation...")
+        folded = summary
+        try:
+            from anet.core.AdaptOrch.stage_models import stage_call
+            # Normally one call; a very large region folds in sequential chunks,
+            # each taking the previous chunk's output as its prior summary.
+            for chunk in cw.chunk_overflow(messages[count:new_keep]):
+                out = await stage_call(
+                    "compress", cw.build_compaction_messages(folded, chunk),
+                    max_tokens=1500,
+                )
+                if out:
+                    folded = out
+        except Exception as exc:
+            # Never advance past unsummarised turns — better an over-budget
+            # prompt than a silently dropped stretch of conversation.
+            print(f"[engine] compaction skipped: {exc}", file=sys.stderr)
+            self._summaries[thread_id] = summary
+            return summary, count
+
+        if folded == summary:
+            self._summaries[thread_id] = summary
+            return summary, count   # summariser produced nothing usable
+
+        await store.set_summary(thread_id, folded, new_keep)
+        self._summaries[thread_id] = folded
+        return folded, new_keep
+
+    async def _maintain_summary_window(self, store, thread_id: str,
+                                       messages: list[dict],
+                                       cfg: ContextSettings) -> tuple[str, int]:
+        """Legacy mode: a small verbatim window with a rolling summary that
+        absorbs whatever overflows it, recomputed every turn.
+        """
+        from anet.core import context_window as cw
+
+        recent_tokens, min_recent = cfg.recent_tokens, cfg.min_recent
         try:
             summary, count = await store.get_summary(thread_id)
         except Exception:

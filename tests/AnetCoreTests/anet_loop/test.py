@@ -28,8 +28,11 @@ class FakeStore:
         return (self.summary, self.summarized_count)
 
     async def append(self, thread_id, role, content):
-        self.appended.append((role, content))
-        self.messages.append({"role": role, "content": content})
+        await self.append_message(thread_id, {"role": role, "content": content})
+
+    async def append_message(self, thread_id, message):
+        self.appended.append((message.get("role"), message.get("content")))
+        self.messages.append(dict(message))
 
     async def set_summary(self, thread_id, summary, summarized_count):
         self.summary = summary
@@ -197,6 +200,68 @@ def test_run_turn_happy_path():
     _agent, _tools, user_message, history = calls[0]
     assert user_message == "hi"
     assert all(m.get("content") != "hi" for m in history)   # current turn not duplicated in history
+
+
+def test_run_turn_persists_full_trajectory_appending_only_new_messages():
+    """The whole point of Phase 1: tool calls and tool results survive the turn,
+    and the history the orchestrator was handed is NOT re-written."""
+    prior = [
+        {"role": "user", "content": "earlier"},
+        {"role": "assistant", "content": "earlier reply"},
+    ]
+    store = FakeStore(messages=prior)
+
+    new_msgs = [
+        {"role": "user", "content": "[skills]\n\nhi"},          # as-sent, block intact
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": '{"ok": 1}'},
+        {"role": "assistant", "content": "hello"},
+    ]
+
+    async def fake_run(agent, tool_map, user_message, history, on_status):
+        return {"text": "hello", "trajectory": list(history) + new_msgs}
+
+    saved = orchestrator.run
+    orchestrator.run = fake_run
+    try:
+        engine = AnetLoop([], {})
+        asyncio.run(engine.run_turn("t", store, "hi"))
+    finally:
+        orchestrator.run = saved
+
+    assert store.messages == prior + new_msgs        # prior untouched, no dupes
+    assert store.appended == [
+        ("user", "[skills]\n\nhi"),
+        ("assistant", ""),
+        ("tool", '{"ok": 1}'),
+        ("assistant", "hello"),
+    ]
+
+
+def test_run_turn_replays_tool_messages_as_history():
+    """Persisted tool-call/tool-result messages go back to the model verbatim."""
+    prior = [
+        {"role": "user", "content": "read the file"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "line1\nline2"},
+        {"role": "assistant", "content": "it has two lines"},
+    ]
+    store = FakeStore(messages=prior)
+    captured = {}
+
+    async def fake_run(agent, tool_map, user_message, history, on_status):
+        captured["history"] = history
+        return {"text": "ok", "trajectory": list(history)}
+
+    saved = orchestrator.run
+    orchestrator.run = fake_run
+    try:
+        engine = AnetLoop([], {})
+        asyncio.run(engine.run_turn("t", store, "what was line 2?"))
+    finally:
+        orchestrator.run = saved
+
+    assert captured["history"] == prior
 
 
 # ── 4. History window ─────────────────────────────────────────────────────────

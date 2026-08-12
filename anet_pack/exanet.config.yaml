@@ -18,7 +18,7 @@ tools:
 agents:
   - name: tele_agent
     model: agentrouter/deepseek-v3.2
-    provider: opminroute
+    provider: google
     enabled: true                # needs creds in ExAgents/tele_agent/.env
     prompt_file: ExAgents/tele_agent/prompt.md
     tools: [tele_tool]

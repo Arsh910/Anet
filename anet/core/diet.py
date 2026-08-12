@@ -68,18 +68,19 @@ def config() -> dict:
 
 
 def _reflect_model(cfg: dict) -> tuple[str, str]:
-    """(model, provider) for the reflect call: diet.{model,provider} ->
-    manager -> built-in default. The paper's point is that this should be a
-    CHEAP model — reduction is much easier than the agent's own task."""
+    """(model, provider) for the reflect call: diet.{model,provider} -> the
+    `diet` stage -> built-in default. The paper's point is that this should be a
+    CHEAP model — reduction is much easier than the agent's own task — which is
+    exactly what the stage resolver now defaults to."""
     model, provider = cfg.get("model"), cfg.get("provider")
     if not model or not provider:
         try:
-            from anet.core.config_loader import manager_config
-            mgr = manager_config() or {}
+            from anet.core.AdaptOrch.stage_models import stage_model
+            s_model, s_provider = stage_model("diet")
         except Exception:
-            mgr = {}
-        model = model or mgr.get("model") or "gemini-2.5-flash"
-        provider = provider or mgr.get("provider") or "openrouter"
+            s_model, s_provider = "gemini-2.5-flash", "openrouter"
+        model = model or s_model
+        provider = provider or s_provider
     return model, provider
 
 

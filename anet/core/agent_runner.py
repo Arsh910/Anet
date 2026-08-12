@@ -270,6 +270,41 @@ def _attempt_cache_for(provider: str, model: str) -> bool:
     return _CACHE_FORCE_ALL
 
 
+def caching_likely(agent: dict) -> bool:
+    """Best guess: does this agent's provider serve prompt-cached input?
+
+    Distinct from _attempt_cache_for, which asks "should we SEND markers" (we
+    try optimistically, since a rejection is cheap and recoverable). This asks
+    "will resent tokens be billed at cache price", which decides whether
+    in-place trajectory reduction is worth its broken prefix — net-positive with
+    no cache, net-negative with one. A dumb table on purpose: guessing wrong
+    only changes how aggressively context is trimmed, never correctness.
+    """
+    provider = str(agent.get("provider") or _DEFAULT_PROVIDER).lower()
+    model    = str(agent.get("model") or _DEFAULT_MODEL)
+
+    # Already learned that this pair rejects caching — see _create_with_cache_fallback.
+    if f"{provider}:{model}" in _CACHE_UNSUPPORTED:
+        return False
+
+    # A provider declared in `providers:` is a local server or a gateway
+    # (ollama, LM Studio, vLLM, LiteLLM) — no prompt cache to hit. Checked
+    # first so an entry that overrides a built-in name wins.
+    try:
+        if provider in _config_providers():
+            return False
+    except Exception:
+        pass
+
+    if provider in ("anthropic", "claude", "vertex_anthropic", "vertex_claude",
+                    "openai", "google", "vertex_google"):
+        return True   # explicit (Anthropic/OpenAI) or implicit (Gemini) caching
+    if provider == "openrouter":
+        m = model.lower()
+        return any(k in m for k in ("claude", "anthropic/", "gpt", "openai/", "gemini"))
+    return False
+
+
 async def _create_with_cache_fallback(
     client,
     *,

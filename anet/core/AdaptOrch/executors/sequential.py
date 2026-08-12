@@ -5,6 +5,12 @@ Subtasks execute one at a time in topological order. Each subtask receives the
 global context PLUS the accumulated outputs of its direct predecessors, ranked by
 coupling strength and truncated to a budget (relevance-weighted concatenation).
 Used for high-coupling chains where each step builds on the last.
+
+NOTE: the AdaptOrch coordinator no longer routes here — it collapses a chain into
+one agent loop with an ordered plan (see coordinator._run_chain_as_single_loop),
+which keeps the real tool results in context instead of a truncated text handoff.
+This executor stays as the reference τ_S implementation and for reroute paths and
+other engines that schedule a DAG directly.
 """
 from __future__ import annotations
 

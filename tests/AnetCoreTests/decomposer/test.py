@@ -139,7 +139,10 @@ def test_stage_model_falls_back_to_manager():
     saved = cl.load
     try:
         cl.load = lambda: {"manager": {"model": "mgr-model", "provider": "openrouter"}}
-        assert stage_models.stage_model("decomposer") == ("mgr-model", "openrouter")
+        # Decomposition is summarisation-grade work, so with no explicit stage
+        # config it takes the cheap default rather than the manager's model.
+        assert stage_models.stage_model("decomposer") == \
+            stage_models._CHEAP_STAGE_DEFAULTS["decomposer"]
         cl.load = lambda: {
             "manager": {"model": "mgr-model", "provider": "openrouter"},
             "orchestration": {"decomposer": {"model": "cheap", "provider": "google"}},

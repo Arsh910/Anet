@@ -384,27 +384,13 @@ def list_skills() -> list[dict]:
 # ── Model caller (shared by creation + curator) ────────────────────────────────
 
 async def _model_call(messages: list[dict], max_tokens: int = 800) -> str:
+    """Writing and curating a skill is summarisation-grade work, so it runs on
+    the `skills` stage — cheap by default, overridable via
+    `orchestration.skills.{model,provider}`. Going through stage_call also gets
+    token usage attributed to the stage instead of vanishing."""
     try:
-        from anet.core.config_loader import load as _lcfg
-        mgr      = _lcfg().get("manager", {})
-        model    = mgr.get("model",    "gemini-2.5-flash")
-        provider = mgr.get("provider", "openrouter")
-
-        from anet.core.agent_runner import (
-            build_vertex_client, _build_openai_client, _PROVIDERS, _DEFAULT_PROVIDER,
-        )
-        if provider in ("vertex_google", "vertex_anthropic", "vertex_claude"):
-            client = build_vertex_client()
-        elif provider in _PROVIDERS:
-            client = _build_openai_client(provider)
-        else:
-            client = _build_openai_client(_DEFAULT_PROVIDER)
-            model  = "gemini-2.5-flash"
-
-        resp = await client.chat.completions.create(
-            model=model, messages=messages, max_tokens=max_tokens,
-        )
-        return (resp.choices[0].message.content or "").strip()
+        from anet.core.AdaptOrch.stage_models import stage_call
+        return await stage_call("skills", messages, max_tokens=max_tokens)
     except Exception as exc:
         print(f"[skill_manager] model call failed: {exc}", file=sys.stderr)
         return ""

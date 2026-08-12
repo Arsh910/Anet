@@ -44,14 +44,34 @@ _ROLE = (
     "1. Do it yourself. You have file, shell, web and code tools; most tasks "
     "are a few tool calls. Delegating something you could have run yourself "
     "costs far more time and tokens than doing it.\n"
-    "2. spawn_tool — one piece of work that needs a specialist's skills.\n"
+    "2. spawn_tool — one piece of work that needs a specialist's skills. For "
+    "research/analysis delegations pass read_only=true; keep writes in your "
+    "own hands.\n"
     "3. orchestrate_tool — only for a genuinely large problem with several "
     "interdependent parts that need planning across multiple agents. It runs "
     "a full decompose-plan-execute-synthesise pipeline, so it is the most "
-    "expensive option; never use it for a task that is really one command."
+    "expensive option; never use it for a task that is really one command.\n\n"
+    "BATCH INDEPENDENT CALLS — when you need several lookups with no dependency "
+    "between them (multiple file reads, searches, or fetches), issue them as "
+    "multiple tool calls in a SINGLE response; they execute concurrently. Only "
+    "serialize calls whose inputs depend on a previous call's output."
 )
 
 _DEFAULT_TOOLSETS = ["filesystem", "shell", "web", "code_intel", "verify"]
+
+# CodeAct (Wang et al., ICML 2024, arXiv:2402.01030): letting the agent express a
+# multi-step action as ONE Python snippet instead of N JSON tool-call round trips
+# cut actions ~30% on their benchmarks. ANet already has the sandbox, so this is
+# purely a prompt policy — opt in per pack with orchestration.anet.style: codeact.
+# Off by default: the system prompt must stay byte-identical for existing users,
+# or every one of their sessions starts from a cold prompt cache.
+_CODEACT_BLOCK = (
+    "EXECUTION STYLE: when a task needs several related file/data operations, "
+    "prefer ONE code_execution call whose Python script does them all (read, "
+    "transform, write, print a summary), over many single-step tool calls. "
+    "Print everything you need to see — only stdout comes back. Still use "
+    "dedicated tools for single-step actions and anything interactive."
+)
 
 # Step budget. Deliberately well below code_agent's 60: that cap exists for
 # grinding through a repo, where every step is aimed at a concrete goal. A
@@ -126,6 +146,14 @@ def _build_agent(tools: dict) -> dict:
 
     toolsets, extra_tools = _loop_toolsets()
     resolved = expand_tools({"toolsets": toolsets, "tools": extra_tools})
+
+    # CodeAct: the policy is useless without the sandbox, so pull code_execution
+    # in even if the configured toolsets left it out.
+    if str(_loop_settings().get("style", "react")).lower() == "codeact":
+        system = f"{system}\n\n{_CODEACT_BLOCK}"
+        if "code_execution" not in resolved:
+            resolved.append("code_execution")
+
     agent_tools = [t for t in resolved if t in tools]
 
     cfg = _loop_config()
@@ -155,6 +183,8 @@ def _emit(text: str) -> None:
 class AnetLoop(BaseEngine):
     async def run_turn(self, thread_id: str, store, user_input: str) -> EngineResult:
         on_status = _status_var.get()
+        history: list[dict] = []
+        trajectory: list[dict] = []
         try:
             messages = await store.load(thread_id)
             convo = messages + [{"role": "user", "content": user_input}]
@@ -162,8 +192,9 @@ class AnetLoop(BaseEngine):
 
             # History = rolling summary (as a user/assistant pair, only when
             # non-empty) + the verbatim recent window, minus the current
-            # user_input (orchestrator.run appends that itself).
-            history: list[dict] = []
+            # user_input (orchestrator.run appends that itself). `convo` now
+            # carries the previous turns' tool-call and tool-result messages too;
+            # they pass through verbatim and in order, which is the whole point.
             if summary.strip():
                 history.append({"role": "user",
                                 "content": f"[Summary of earlier conversation]\n{summary.strip()}"})
@@ -174,12 +205,24 @@ class AnetLoop(BaseEngine):
             on_status("anet: thinking...")
             result = await orchestrator.run(agent, self._tools, user_input, history, on_status)
             reply = (result or {}).get("text", "") or "Done."
+            trajectory = (result or {}).get("trajectory") or []
         except Exception as exc:
             self._notify(f"anet: error ({exc})")
             reply = f"Sorry — something went wrong while handling that turn: {exc}"
 
+        # Persist AS SENT, append-only. Everything the orchestrator added past the
+        # history it was handed — the user message including its per-turn
+        # skill/memory block, every tool call, every tool result, the reply. The
+        # block is deliberately NOT stripped: replaying byte-identical messages is
+        # what makes the provider cache hit next turn.
         try:
-            await self._persist(store, thread_id, user_input, reply, False)
+            if trajectory:
+                for m in trajectory[len(history):]:
+                    await store.append_message(thread_id, m)
+            else:
+                # No trajectory (the turn blew up before/inside orchestrator.run)
+                # — fall back to the plain pair so no turn is ever lost.
+                await self._persist(store, thread_id, user_input, reply, False)
         except Exception:
             pass
         _emit(reply)

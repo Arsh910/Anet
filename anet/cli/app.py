@@ -170,8 +170,11 @@ def _activate_theme_styles(name: str | None = None) -> None:
 
 _LOG_TAIL = 6   # how many past steps to show above the spinner
 
-_CONTEXT_THRESHOLD = 40   # default: message count that triggers the prompt
-_CONTEXT_KEEP      = 20   # default: messages to retain after forget/compress
+# Rescaled when the store started holding full trajectories: a row is now one
+# message (tool call, tool result, reply), not one turn — a single tool-heavy
+# turn writes 20+. At the old 40/20 the prompt fired every second turn.
+_CONTEXT_THRESHOLD = 200  # default: message count that triggers the prompt
+_CONTEXT_KEEP      = 100  # default: messages to retain after forget/compress
 
 # Tracks the message count at which we last prompted, so we don't nag on every
 # turn after the threshold is crossed. Reset to 0 on /new and after any
@@ -321,9 +324,13 @@ def _thinking_panel(steps: list[str]) -> Panel:
 
 async def _context_forget(store: ConversationStore, thread_id: str) -> None:
     """Drop oldest messages, keep the last `keep`."""
+    from anet.core import context_window as cw
+
     keep = _ctx_keep()
     messages = await store.load(thread_id)
-    kept = messages[-keep:]
+    # Snap the cut back to a turn boundary — slicing mid-turn would leave an
+    # orphaned tool result at the head of the history, which providers reject.
+    kept = messages[cw.snap_to_turn_start(messages, max(0, len(messages) - keep)):]
     if len(kept) == len(messages):
         console.print("  [dim]Nothing old enough to forget.[/dim]\n")
         return
@@ -336,19 +343,24 @@ async def _context_forget(store: ConversationStore, thread_id: str) -> None:
 
 async def _context_compress(store: ConversationStore, thread_id: str) -> None:
     """Summarize old messages into one block, replace them in store."""
+    from anet.core import context_window as cw
+
     keep = _ctx_keep()
     messages = await store.load(thread_id)
-    to_compress = messages[:-keep]
+    cut = cw.snap_to_turn_start(messages, max(0, len(messages) - keep))
+    to_compress = messages[:cut]
     if not to_compress:
         console.print("  [dim]Nothing old enough to compress.[/dim]\n")
         return
 
     console.print("  [dim]Compressing old context...[/dim]")
 
+    # `render_line` caps tool output — the summariser needs the gist of what a
+    # command returned, not 30k of file dump.
     history_text = "\n".join(
-        f"{m['role'].upper()}: {(m.get('content') or '').strip()}"
+        f"{m['role'].upper()}: {cw.render_line(m)}"
         for m in to_compress
-        if (m.get("content") or "").strip()
+        if cw.render_line(m)
     )
 
     try:
@@ -374,7 +386,7 @@ async def _context_compress(store: ConversationStore, thread_id: str) -> None:
         console.print(f"  [red]Compression failed: {exc}[/red]\n")
         return
 
-    kept = messages[-keep:]
+    kept = messages[cut:]
     new_messages = [{"role": "user", "content": f"[Earlier conversation — summarised]\n{summary}"}] + kept
     await store.replace_all(thread_id, new_messages)
     console.print(
@@ -447,7 +459,9 @@ async def _update_user_profile(store: ConversationStore, thread_id: str) -> None
         return
 
     try:
-        messages = await store.load(thread_id)
+        # Text-only: mem0 extracts facts from what was actually said, and raw
+        # tool-result JSON is noise it would try to mine.
+        messages = await store.load_visible(thread_id)
     except Exception:
         return
     if not messages:
@@ -2727,6 +2741,10 @@ def _setup_anet_home(interactive: bool = True) -> None:
     _MEMORY_DIR        = sessions
     _SHARED_DB_PATH    = sessions / "conversations.db"
     _LAST_SESSION_FILE = sessions / "last_session.txt"
+
+    # Sweep stale tool-offload scratch files (see orchestrator._offload_result).
+    from anet.core.orchestrator import sweep_offload_dir
+    sweep_offload_dir()
 
     # Create <home>/.env (if missing) and load it, so API keys live in one stable
     # place regardless of where `anet` is launched. Shell env still wins (override=False).

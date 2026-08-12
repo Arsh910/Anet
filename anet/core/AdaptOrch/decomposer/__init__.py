@@ -54,6 +54,9 @@ _SYSTEM = (
     "domain only; critical=semantic coherence required across both; none=independent.\n"
     "- TOOL-COMPLETE ROUTING: route each subtask to the SINGLE agent that can finish "
     "it end-to-end with its own tools. Don't split across agents to borrow a tool.\n"
+    "- NO PARALLEL WRITERS: subtasks that run in parallel (no depends_on between "
+    "them) must not modify the same files or state; put all edits to shared "
+    "artifacts in ONE subtask or chain them.\n"
     "- Typical shapes: coding chains (localize files → patch → verify); research fans "
     "out then in. Adapt to the actual task."
 )

@@ -11,6 +11,11 @@ AdaptOrch pipeline:
     Phase 4  execute    — the topology's executor runs each subtask via the agent loop
     Phase 5  synthesize — Algorithm 2 merges/arbitrates, rerouting on low consistency
 
+One shortcut cuts across phases 4-5: a chain (τ_S, ω=1) or a one-node DAG is
+collapsed into a SINGLE agent loop with an ordered plan. There is no parallelism
+to buy there, and N loops would pay N system prompts and N cold caches to hand
+each step a lossy text summary of the last. See _run_chain_as_single_loop.
+
 Each phase emits an on_status line (shown live in the thinking panel) and the
 routing decision + outcome is logged for the learned-routing dataset. Per-phase
 token usage is captured automatically (stage tags flow through tokens.py).
@@ -73,6 +78,19 @@ class AdaptOrchEngine(BaseEngine):
         decision = routermod.route(task_dag)
         on_status(f"manager: routed → {decision.topology.symbol} · {task_dag.summary()}")
 
+        # ── Collapse: a chain (or a single node) is not an orchestration ──────
+        # A pure chain has ω=1 — no parallelism to buy. Running it as N agent
+        # loops pays N system prompts, N tool-schema payloads and N cold caches,
+        # and hands each step only a 6k-char TEXT summary of its predecessor
+        # instead of the real tool results. One loop with an ordered plan keeps
+        # full fidelity and pays the fixed costs once. Same for a one-node DAG:
+        # there is nothing to synthesise.
+        if decision.topology is routermod.Topology.SEQUENTIAL or task_dag.num_nodes == 1:
+            return await self._run_chain_as_single_loop(
+                store, thread_id, user_input, working_ctx,
+                task_dag, decision, decomp.request_class, on_status,
+            )
+
         # ── Phase 4 — Execution ───────────────────────────────────────────────
         async def run_subtask(st, prompt: str) -> StepResult:
             agent = self._resolve_agent(st.agent)
@@ -127,6 +145,78 @@ class AdaptOrchEngine(BaseEngine):
             for r in results
         ]
         return EngineResult(reply=reply, step_results=step_results)
+
+    # ── Chain collapse ────────────────────────────────────────────────────────
+
+    async def _run_chain_as_single_loop(
+        self, store, thread_id: str, user_input: str, working_ctx: str,
+        task_dag, decision, request_class, on_status,
+    ) -> EngineResult:
+        """Execute a chain (or a single subtask) as ONE agent loop with an ordered
+        plan, skipping Phase 4's per-subtask loops and Phase 5 entirely.
+
+        The routing decision itself is untouched — τ_S remains a correct
+        classification, and it is still logged for the learned-routing dataset.
+        Only its execution changes.
+        """
+        from collections import Counter
+
+        from anet.core import tokens
+        from anet.core.AdaptOrch import router as routermod
+        from anet.core.AdaptOrch.executors import topo_order
+
+        nodes = {s.id: s for s in task_dag.V}
+        ordered = [nodes[i] for i in topo_order(task_dag) if i in nodes]
+
+        # One agent for the whole chain: whoever was assigned the most subtasks.
+        # `ordered` is topological, so scanning it breaks ties toward the agent
+        # of the first subtask — the one that starts the work.
+        counts = Counter(s.agent for s in ordered if s.agent)
+        top = max(counts.values(), default=0)
+        chosen = next((s.agent for s in ordered if counts.get(s.agent, 0) == top), "")
+        agent = self._resolve_agent(chosen)
+
+        parts: list[str] = []
+        if working_ctx.strip():
+            parts.append(f"## Shared context\n{working_ctx.strip()}")
+        parts.append(f"## Your task\n{user_input.strip()}")
+        if len(ordered) > 1:
+            steps = "\n".join(f"{i}. {s.description.strip()}"
+                              for i, s in enumerate(ordered, 1))
+            parts.append(
+                "## Plan (work through in order; use todo_tool to track)\n"
+                f"{steps}\n"
+                "Complete every step. If a step fails, say so and continue where possible."
+            )
+        prompt = "\n\n".join(parts)
+
+        n = len(ordered)
+        on_status(f"manager: chain ω={task_dag.omega} → single {agent['name']} loop "
+                  f"({n} step{'s' if n != 1 else ''})")
+        try:
+            result = await orchestrator.run(agent, self._tools, prompt, [], on_status)
+            reply = (result or {}).get("text", "") or "Done."
+            ok = True
+        except Exception as exc:
+            reply = f"[chain failed: {exc}]"
+            ok = False
+
+        usage = tokens.current()
+        routermod.log_route(decision, request_class=request_class, outcome={
+            "method": "chain_collapse",
+            "steps": n,
+            "agent": agent["name"],
+            "success": ok,
+            "tokens": usage.total if usage else None,
+            "tokens_by_stage": dict(usage.by_stage) if usage else None,
+        })
+
+        await self._persist(store, thread_id, user_input, reply, False)
+        return EngineResult(reply=reply, step_results=[{
+            "agent": agent["name"],
+            "status": "ok" if ok else "failed",
+            "result": reply,
+        }])
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
