@@ -1,76 +1,42 @@
-# Providers: openrouter · google · openai · anthropic · vertex_google · vertex_anthropic
-#            claude_code · codex   (subscriptions — no API key, see below)
+# Color theme for this pack
+theme: violet
 
-# ── Default: your Claude subscription (no API key needed) ───────────────────
-# Out of the box every model call goes through Claude Code on your Claude
-# Pro/Max plan. One-time setup: install Claude Code and log in
-#     npm install -g @anthropic-ai/claude-code
-#     claude            (then /login)
-# ANet stays the front door; Claude Code only supplies the model. Its own tools
-# and system prompt are switched off — the model sees ANet's prompt and ANet's
-# tools, and every tool call still runs inside ANet behind the permission prompt.
-#
-# Agents with no provider of their own use the manager's. Cheap stages
-# (decomposer, compression, memory, skills) run on the same plan's cheap tier
-# (haiku). Models: sonnet · opus · haiku (or a full claude-* id).
-#
-# Prefer Codex (ChatGPT plan)? `codex login`, then:
-#   manager: { provider: codex }          # omit model = Codex's default
-# Mix both, per agent:
-#   agents:
-#     research_agent: { provider: codex }
-# Never bill an API key by accident — any API-provider call fails loudly:
-#   allow_paid_api_fallback: false
-# Optional per-backend settings:
-#   backends:
-#     claude_code: { command: claude, cheap_model: haiku }
-#     codex:       { command: codex, cheap_effort: low }
-
-# Color theme for this pack — set it interactively with /theme, or by hand here.
-theme: mono
-
-# Extra providers (optional) — any OpenAI-compatible /v1 endpoint. Built-ins
+# Extra providers (optional)
 providers:
   # ollama:
   #   base_url: http://localhost:11434/v1
-#   lmstudio:
-#     base_url: http://localhost:1234/v1
-  # omniroute:                        # multi-provider gateway w/ quota fallback
+  # lmstudio:
+  #   base_url: http://localhost:1234/v1
+  # omniroute:                       
   #   base_url: http://localhost:20128/v1
   #   env_key: OMNIROUTE_API_KEY
 
-# Manager — plans and coordinates every request, and is the default for agents.
+# Manager — plans and coordinates every request.
 manager:
-  provider: claude_code
-  model: sonnet
-
-# Per-agent overrides. Omit an agent (or its provider/model) to use the manager's.
-#   max_steps        — tool-call cap (defaults: research 10, file 25, computer 20, checker 8, code 60)
-#   mcp: [name]      — attach MCP servers from this pack's mcps/ (add one with /addmcp)
-#   task_types: [..] — extra phrases the planner routes to this agent on
-#
-# Example — a stronger model for code, a lighter one for research:
-#   code_agent:     { provider: claude_code, model: opus }
-#   research_agent: { provider: claude_code, model: haiku }
-# API providers work too (needs a key): { provider: anthropic, model: claude-sonnet-4-6 }
+  provider: codex
+  model: gpt-6.3-astra
+  # max_steps         tool-call cap (defaults: research 10, file 25, computer 20, checker 8, code 60)
+  # mcp: [name]       attach MCP servers from this pack's mcps/ (add one with /addmcp)
+  # task_types: [..]  extra phrases the planner routes to this agent on
 
 agents:
   research_agent:
-    provider: claude_code
-    model: sonnet
+    provider: codex
+    model: gpt-6.3-astra
 
   # computer_agent:
-  #   provider: claude_code
-  #   model: sonnet
+    # provider: claude_code
+    # model: sonnet
 
   checker_agent:
-    provider: claude_code
-    model: sonnet
+    provider: codex
+    model: gpt-6.2-astra
 
   code_agent:
     provider: claude_code
-    model: sonnet
-    # mcp: [playwright]          # browser automation — needs Node.js (see mcps/playwright)
+    model: claude-opus-5-5
+    # mcp: [playwright]
+
 
 # Self-improving skills — written after complex tasks, injected into relevant ones.
 
@@ -119,14 +85,6 @@ memory:
 # Context (short-term memory) — every turn the model sees a rolling summary of
 context:
   enabled: true
-  # Short-term memory strategy.
-  #   full   — carry the transcript verbatim; compact ONCE when it passes
-  #            compact_ratio of the window. Between compactions the prompt prefix
-  #            never changes, so provider caching pays for the resends (~0.1x)
-  #            and no detail is destroyed early. Default.
-  #   window — legacy: a small verbatim window plus a rolling summary rebuilt
-  #            whenever it overflows. Right for local/uncached models, where a
-  #            resent token costs full price and there is no cache to hit.
   mode: full
   window_tokens: 120000        # assumed model context size, for budgeting
   compact_ratio: 0.75          # compact once the transcript passes this fraction of it
@@ -134,18 +92,9 @@ context:
   # Used only when mode: window
   recent_tokens: 3000          # tokens of recent turns kept verbatim before summarising
   min_recent: 4                # always keep at least this many recent messages verbatim
-  # Big tool results are written to <home>/tool_offload/<date>/ at the moment
-  # they're produced; the message keeps a head preview plus the file path, and is
-  # never rewritten afterwards. 0 disables offloading (everything stays inline).
   offload_min_chars: 2500
-  # In-place trajectory reduction (prune + diet). Rewriting an already-sent
-  # message invalidates the cached prefix after it, so this only pays on a
-  # provider with no prompt cache.
-  #   auto   — on for uncached providers (local models), off for cached ones
-  #   always — force on, e.g. if you are context-bound rather than cost-bound
-  #   never  — force off
+
   reduce: auto
-  # Manual /compress and /forget (message counts — one turn is many messages now)
   threshold: 200               # message count that triggers the compress/forget prompt
   keep: 100                    # recent messages kept by /forget and /compress
 
@@ -154,18 +103,18 @@ persona:
   soul_file: SOUL.md
   enabled: true
 
-# Prompt caching — ON for every agent, model and engine by default (Claude Code caches automatically).
+# Prompt caching (Claude Code caches automatically).
 caching:
   attempt_all_models: false
 
-# Trajectory reduction (AgentDiet, arXiv:2509.23586) — applies to EVERY engine.
+# Trajectory reduction (AgentDiet).
 # diet:
-#   enabled: true
-#   model: haiku                    # a CHEAP model — defaults to the manager's cheap tier
-#   provider: claude_code
-#   theta: 500   # min tokens in a step before reducing it (and min saving to accept)
-#   a: 2         # reduce the step this far back — never the ones still in play
-#   b: 1         # steps of surrounding context given to the reducer
+  # enabled: true
+  # model: haiku
+  # provider: claude_code
+  # theta: 500   # min tokens in a step before reducing it (and min saving to accept)
+  # a: 2         # reduce the step this far back — never the ones still in play
+  # b: 1         # steps of surrounding context given to the reducer
 
 # orchestration:
   # AdaptOrch
@@ -174,44 +123,29 @@ caching:
     # theta_delta: 5     # min subtasks for hierarchical
     # theta_cs:    0.7   # synthesis consistency threshold (merge vs. arbiter)
 
-  # QweenBee planner (engine: qweenbee only) — temporal communication DAG:
+  # QweenBee planner
     # t_max: 4            # max communication rounds in a generated graph
     # m_max: 16           # max total message edges
     # beta: 3             # max inbound edges to one node in one round
 
 orchestration:
-  # Front door: what handles a turn.
-  #   anet      — the main agent loop; delegates on demand (default)
-  #   adaptorch — 5-phase decompose/DAG/route/execute/synthesise as the entry gate
-  #   qweenbee  — LLM planner + temporal executor as the entry gate
-  # ("solo" is still accepted here — it's the old name for `anet`.)
+  # anet/solo — the main agent loop; delegates on demand (default)
+  # adaptorch — 5-phase decompose/DAG/route/execute/synthesise as the entry gate
+  # qweenbee  — LLM planner + temporal executor as the entry gate
   engine: anet
 
   # Which engine orchestrate_tool spins up when the agent decides a sub-problem
-  # is big enough to need multi-agent planning. Independent of `engine` above:
-  # the main loop up front + adaptorch for delegation is the intended pairing.
+  # is big enough to need multi-agent planning. 
   delegate_engine: adaptorch
 
-  # Main-loop tuning (optional): model, provider, max_steps, toolsets, tools.
+  # Main-loop tuning (optional)
   # anet:
-  #   max_steps: 40
-  #   # Execution style (CodeAct, arXiv:2402.01030). `react` (default) = one JSON
-  #   # tool call per action. `codeact` = prefer ONE code_execution script that
-  #   # composes several related file/data operations, which cut actions ~30% in
-  #   # the paper. code_execution stays confirm-gated either way.
-  #   style: react
-  #   # Deferred tools (default on): only the everyday tools (file, edit, shell,
-  #   # grep, glob, web search/fetch, spawn, ask_user) send their full schema on
-  #   # every request; the rest sit behind one `use_tool` entry and are loaded
-  #   # when used. Roughly halves the fixed cost of every turn.
+  #   max_steps: 40  
+  #   style: react  
   #   defer_tools: true
-  #   core_tools: [file_tool, edit_tool, shell_tool, grep_tool, glob_tool,
-  #                web_search, web_fetch, spawn_tool, ask_user]
+  #   core_tools: [file_tool, edit_tool, shell_tool, grep_tool, glob_tool,web_search, web_fetch, spawn_tool, ask_user]
 
-  # Auxiliary stages (compress, skills, memory, diet, decomposer) run on the
-  # manager's subscription at its cheap tier (haiku on Claude Code) — summarising
-  # is not the work the strong model is for. The synthesizer follows the manager.
-  # Override any of them here:
+  # Auxiliary stages (compress, skills, memory, diet, decomposer)
   # compress: { provider: claude_code, model: haiku }
   # skills:   { provider: claude_code, model: haiku }
   # memory:   { provider: claude_code, model: haiku }

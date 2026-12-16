@@ -1,17 +1,3 @@
-"""
-code_execution — run a Python snippet and get its output back.
-
-A sandboxed-lite Python runner for the moments shelling out is clumsy: compute
-something, transform data, parse/validate JSON, check a regex, verify logic.
-The agent writes Python, this runs it in a child process, and stdout (plus the
-value of a trailing expression, Jupyter-style) comes back as the result.
-
-Backend is pluggable. Default "local" runs the snippet with the same Python
-interpreter in a child process — timeout, captured output, bounded size, a
-dedicated working directory. Same trust level as shell_tool (gated by the same
-confirmation prompt). A "docker" backend can be slotted in later for true
-isolation without changing this tool's interface.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -57,34 +43,31 @@ _MAX_OUTPUT = 8_000
 _DEFAULT_TIMEOUT = 30
 _MAX_TIMEOUT = 300
 
-# Runner: parse the snippet, exec all but a trailing expression, then eval that
-# expression and print its repr (REPL-style auto-display). Passed via `-c` and
-# given the user-code file path as argv[1] — no shell, no quoting hazards.
 _RUNNER = r"""
-import ast, sys
-path = sys.argv[1]
-src = open(path, encoding="utf-8").read()
-try:
-    tree = ast.parse(src)
-except SyntaxError as e:
-    print(f"SyntaxError: {e}", file=sys.stderr); sys.exit(1)
-ns = {"__name__": "__main__", "__file__": path}
-last = None
-if tree.body and isinstance(tree.body[-1], ast.Expr):
-    last = tree.body.pop().value
-try:
-    exec(compile(ast.Module(body=tree.body, type_ignores=[]), path, "exec"), ns)
-    if last is not None:
-        val = eval(compile(ast.Expression(last), path, "eval"), ns)
-        if val is not None:
-            print(repr(val))
-except SystemExit:
-    raise
-except BaseException:
-    import traceback
-    traceback.print_exc()
-    sys.exit(1)
-"""
+            import ast, sys
+            path = sys.argv[1]
+            src = open(path, encoding="utf-8").read()
+            try:
+                tree = ast.parse(src)
+            except SyntaxError as e:
+                print(f"SyntaxError: {e}", file=sys.stderr); sys.exit(1)
+            ns = {"__name__": "__main__", "__file__": path}
+            last = None
+            if tree.body and isinstance(tree.body[-1], ast.Expr):
+                last = tree.body.pop().value
+            try:
+                exec(compile(ast.Module(body=tree.body, type_ignores=[]), path, "exec"), ns)
+                if last is not None:
+                    val = eval(compile(ast.Expression(last), path, "eval"), ns)
+                    if val is not None:
+                        print(repr(val))
+            except SystemExit:
+                raise
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                sys.exit(1)
+            """
 
 
 async def run(params: dict) -> dict:
@@ -109,7 +92,6 @@ async def run(params: dict) -> dict:
 
 
 async def _run_local(code: str, timeout: int, work_dir: str | None) -> dict:
-    # Write the snippet to a temp file so the runner can read its source.
     tmp = Path(tempfile.gettempdir()) / f".anet_code_{abs(hash(code)) % 10_000_000}.py"
     try:
         tmp.write_text(code, encoding="utf-8")

@@ -7,8 +7,8 @@ Returns structured diagnostics (file, line, col, severity, message) + raw output
 Python : ruff (lint) and/or pyright (types) and/or mypy (types)
 JS/TS  : eslint (lint) and/or tsc (types)
 """
-from __future__ import annotations
 
+from __future__ import annotations
 import asyncio
 import json
 import re
@@ -62,10 +62,7 @@ SCHEMA = {
     },
 }
 
-_TIMEOUT = 60  # seconds per checker run
-
-
-# ── Subprocess helper ──────────────────────────────────────────────────────────
+_TIMEOUT = 60
 
 async def _run(args: list[str], cwd: str | None = None) -> tuple[int, str, str]:
     """Run a subprocess; return (returncode, stdout, stderr)."""
@@ -92,8 +89,6 @@ async def _run(args: list[str], cwd: str | None = None) -> tuple[int, str, str]:
     except FileNotFoundError:
         return -2, "", f"Not installed: {args[0]}"
 
-
-# ── Output parsers ─────────────────────────────────────────────────────────────
 
 def _parse_ruff(raw: str) -> list[dict]:
     """ruff check --output-format json"""
@@ -139,6 +134,7 @@ def _parse_pyright(raw: str) -> list[dict]:
 _LINE_PATTERN = re.compile(
     r"^(.+?):(\d+)(?::(\d+))?: (error|warning|note): (.+)$"
 )
+
 
 def _parse_line_based(raw: str) -> list[dict]:
     """Generic parser for mypy / pyright text mode: file:line:col: severity: msg"""
@@ -195,9 +191,6 @@ def _parse_tsc(raw: str) -> list[dict]:
             })
     return out
 
-
-# ── Per-checker runners ────────────────────────────────────────────────────────
-
 async def _check_ruff(path: str, fix: bool, cwd: str) -> dict:
     args = ["ruff", "check", "--output-format", "json"]
     if fix:
@@ -242,7 +235,6 @@ async def _check_eslint(path: str, fix: bool, cwd: str) -> dict:
 
 
 async def _check_tsc(cwd: str) -> dict:
-    # Run from project root so tsconfig.json is respected; no file arg needed.
     code, out, err = await _run(["tsc", "--noEmit"], cwd)
     if code == -2:
         return {"checker": "tsc", "available": False}
@@ -259,11 +251,9 @@ def _result(checker: str, errors: list[dict], raw: str) -> dict:
         "error_count":   ec,
         "warning_count": wc,
         "errors":        errors,
-        "raw":           raw.strip()[:4000],  # cap raw output per checker
+        "raw":           raw.strip()[:4000],
     }
 
-
-# ── Language detection ─────────────────────────────────────────────────────────
 
 def _language(path: Path) -> str:
     suffix = path.suffix.lower()
@@ -275,8 +265,6 @@ def _language(path: Path) -> str:
         return "javascript"
     return "unknown"
 
-
-# ── Entry point ───────────────────────────────────────────────────────────────
 
 async def run(params: dict) -> dict:
     path_str = params.get("path", "").strip()
@@ -294,7 +282,6 @@ async def run(params: dict) -> dict:
     cwd  = cwd_in or str(path.parent if path.is_file() else path)
     lang = _language(path) if path.is_file() else "unknown"
 
-    # ── Dispatch ──────────────────────────────────────────────────────────────
     if checker == "auto":
         if lang == "python":
             results = list(await asyncio.gather(
@@ -307,7 +294,6 @@ async def run(params: dict) -> dict:
                 _check_tsc(cwd),
             ))
         else:
-            # Best-effort: run ruff and eslint, keep whichever is available
             results = list(await asyncio.gather(
                 _check_ruff(path_str, fix, cwd),
                 _check_eslint(path_str, fix, cwd),

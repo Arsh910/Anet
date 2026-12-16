@@ -54,8 +54,6 @@
             "data lookup",
             "general knowledge questions",
         ],
-        # web (search/fetch/download) + read-only filesystem to write findings.
-        # COMMON baseline (grep/glob/web_fetch/memory/todo/ask_user/spawn) is auto-added.
         "toolsets": ["web", "filesystem"],
         "max_steps": 10,
         "enabled": True,
@@ -99,9 +97,6 @@
         "quality assurance",
         "retry suggestion",
     ],
-    # Pure reasoning role — NO tools at all (no_common opts out of the COMMON baseline
-    # too). The checker judges from the executor's output; giving it tools only lets it
-    # re-execute and pollute its own context. See app.py tool-resolution.
     "toolsets": [],
     "no_common": True,
     "max_steps": 2,
@@ -246,16 +241,13 @@
         "rename function",
         "add tests",
     ],
-    # Tool-complete for coding: filesystem (read/write/edit/conflict), shell
-    # (run/process/code_exec), code_intel (lsp/diagnose), web (search/fetch/
-    # download). COMMON (grep/glob/web_fetch/memory/todo/ask_user/spawn) auto-added.
     "toolsets": ["filesystem", "shell", "code_intel", "web"],
     "max_steps": 60,
     "enabled": True,
 },
 ]
 
-# ── Apply anet.config.yaml overrides ─────────────────────────────────────────
+# Apply anet.config.yaml overrides 
 try:
     from anet.core.config_loader import agent_overrides as _get_overrides
     _overrides = _get_overrides()

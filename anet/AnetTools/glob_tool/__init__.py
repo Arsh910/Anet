@@ -65,7 +65,6 @@ async def run(params: dict) -> dict:
     except Exception as exc:
         return {"error": f"Glob failed: {exc}"}
 
-    # Sort by mtime descending — most recently modified first
     matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
 
     truncated = len(matches) > head_limit

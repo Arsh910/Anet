@@ -1,5 +1,3 @@
-# pip install httpx pillow pyautogui pywinauto
-
 import asyncio
 import base64
 import ctypes
@@ -11,8 +9,6 @@ import subprocess
 import sys
 
 import httpx
-
-# ── Schema ────────────────────────────────────────────────────────────────────
 
 SCHEMA = {
     "type": "function",
@@ -32,17 +28,13 @@ SCHEMA = {
                 "action": {
                     "type": "string",
                     "enum": [
-                        # ── LLM-based ──────────────────────────────────────
                         "classify",
                         "diagnose",
-                        # ── Windows state ──────────────────────────────────
                         "check_window",
                         "list_windows",
                         "check_process",
                         "read_window_text",
-                        # ── Filesystem ────────────────────────────────────
                         "check_path",
-                        # ── Screenshots ───────────────────────────────────
                         "take_screenshot",
                         "compare_screenshots",
                     ],
@@ -54,7 +46,6 @@ SCHEMA = {
                         "Screenshots: take_screenshot, compare_screenshots."
                     ),
                 },
-                # ── LLM params ────────────────────────────────────────────
                 "task": {
                     "type": "string",
                     "description": "The original task that was attempted. Used by: classify, diagnose.",
@@ -75,7 +66,6 @@ SCHEMA = {
                     "type": "integer",
                     "description": "Which attempt this is (1-based). Used by: diagnose.",
                 },
-                # ── Window / process params ───────────────────────────────
                 "title": {
                     "type": "string",
                     "description": (
@@ -90,12 +80,10 @@ SCHEMA = {
                         "Used by: check_process."
                     ),
                 },
-                # ── Filesystem params ─────────────────────────────────────
                 "path": {
                     "type": "string",
                     "description": "Absolute path to check. Used by: check_path.",
                 },
-                # ── Screenshot params ─────────────────────────────────────
                 "save_path": {
                     "type": "string",
                     "description": "Absolute path to save the PNG. Used by: take_screenshot.",
@@ -121,12 +109,6 @@ SCHEMA = {
     },
 }
 
-# ── Config ────────────────────────────────────────────────────────────────────
-
-# Verification is the highest-leverage role in a multi-agent system (see TRINITY /
-# Conductor): a strong verifier that hunts for what's WRONG lifts the whole pipeline.
-# Default stays small/cheap; point ANET_CHECKER_MODEL at a stronger model to improve
-# verification quality.
 _CHECKER_MODEL = os.environ.get("ANET_CHECKER_MODEL", "meta-llama/llama-3.1-8b-instruct")
 _VISION_MODEL  = "google/gemini-flash-1.5"
 _API_URL       = "https://openrouter.ai/api/v1/chat/completions"
@@ -137,14 +119,11 @@ _REQUIRED: dict[str, list[str]] = {
     "check_window":       ["title"],
     "list_windows":       [],
     "check_process":      ["process_name"],
-    "read_window_text":   [],   # title is optional — defaults to active window
+    "read_window_text":   [],
     "check_path":         ["path"],
     "take_screenshot":    ["save_path"],
     "compare_screenshots":["before_path", "after_path", "expected_change"],
 }
-
-
-# ── Shared helpers ────────────────────────────────────────────────────────────
 
 def _extract_json(text: str) -> dict:
     text = text.strip()
@@ -194,9 +173,6 @@ def _find_win(title: str):
         if pattern.search(w.window_text()):
             return w
     return None
-
-
-# ── LLM-based handlers ────────────────────────────────────────────────────────
 
 def _do_classify(inp: dict) -> dict:
     """Rigorous verification (the Verifier role). Don't rubber-stamp — actively hunt
@@ -274,9 +250,6 @@ def _do_diagnose(inp: dict) -> dict:
     parsed.setdefault("suggested_tool", None)
     return parsed
 
-
-# ── Windows state handlers ────────────────────────────────────────────────────
-
 def _do_check_window(inp: dict) -> dict:
     """
     Check whether a window whose title contains `title` is currently open.
@@ -325,7 +298,6 @@ def _do_check_process(inp: dict) -> dict:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         running = name in out.lower()
-        # Extract PID from first matching line if present
         pid = None
         for line in out.splitlines():
             if name in line.lower():
@@ -368,8 +340,6 @@ def _do_read_window_text(inp: dict) -> dict:
     return {"window": source, "text": "\n".join(texts), "element_count": len(texts)}
 
 
-# ── Filesystem handler ────────────────────────────────────────────────────────
-
 def _do_check_path(inp: dict) -> dict:
     """Check whether a file or folder exists. Pure OS call — no LLM."""
     path = inp["path"]
@@ -379,8 +349,6 @@ def _do_check_path(inp: dict) -> dict:
     kind = "directory" if os.path.isdir(path) else "file"
     return {"exists": True, "path": path, "type": kind}
 
-
-# ── Screenshot handlers ───────────────────────────────────────────────────────
 
 def _do_take_screenshot(inp: dict) -> dict:
     import pyautogui
@@ -427,8 +395,6 @@ def _do_compare_screenshots(inp: dict) -> dict:
     return parsed
 
 
-# ── Dispatch ──────────────────────────────────────────────────────────────────
-
 _HANDLERS = {
     "classify":            _do_classify,
     "diagnose":            _do_diagnose,
@@ -441,8 +407,6 @@ _HANDLERS = {
     "compare_screenshots": _do_compare_screenshots,
 }
 
-
-# ── Public entry point ────────────────────────────────────────────────────────
 
 async def run(input: dict) -> dict:
     action = (input.get("action") or "").strip()

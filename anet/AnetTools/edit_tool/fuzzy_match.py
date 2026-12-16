@@ -34,9 +34,9 @@ from difflib import SequenceMatcher
 from typing import Callable, List, Optional, Tuple
 
 UNICODE_MAP = {
-    "“": '"', "”": '"',   # smart double quotes
-    "‘": "'", "’": "'",   # smart single quotes
-    "—": "--", "–": "-",  # em / en dashes
+    "“": '"', "”": '"',    # smart double quotes
+    "‘": "'", "’": "'",    # smart single quotes
+    "—": "--", "–": "-",   # em / en dashes
     "…": "...", " ": " ",  # ellipsis and non-breaking space
 }
 
@@ -89,11 +89,7 @@ def fuzzy_find_and_replace(
                 f"Provide more surrounding context to make it unique, "
                 f"or set replace_all=true."
             )
-
-        # Escape-drift guard: when a non-exact strategy matched, and new_string
-        # carries shell/JSON-style \\' or \\" that the matched file region lacks,
-        # writing it verbatim would corrupt the file. Almost always tool-call
-        # serialization drift — block it so the model re-reads and retries.
+        
         if strategy_name != "exact":
             drift_err = _detect_escape_drift(content, matches, old_string, new_string)
             if drift_err:
@@ -137,8 +133,6 @@ def _apply_replacements(content: str, matches: List[Tuple[int, int]], new_string
         result = result[:start] + new_string + result[end:]
     return result
 
-
-# ── Matching strategies ────────────────────────────────────────────────────────
 
 def _strategy_exact(content: str, pattern: str) -> List[Tuple[int, int]]:
     matches = []
@@ -327,12 +321,6 @@ def _strategy_context_aware(content: str, pattern: str) -> List[Tuple[int, int]]
     if not pattern_lines:
         return []
 
-    # Guard: this is the only strategy that matches on per-line *similarity*
-    # rather than exact (post-normalization) line equality. On short patterns
-    # the surrounding context is too thin — e.g. "def calculate_sum(items):"
-    # is >80% similar to "def calculate_total(items):" and would be silently
-    # edited as the wrong line. A failed edit is recoverable; a wrong one is
-    # not. Require ≥3 lines so multi-line context disambiguates the block.
     if len(pattern_lines) < 3:
         return []
 
@@ -352,8 +340,6 @@ def _strategy_context_aware(content: str, pattern: str) -> List[Tuple[int, int]]
             matches.append((start_pos, end_pos))
     return matches
 
-
-# ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _calculate_line_positions(
     content_lines: List[str], start_line: int, end_line: int, content_length: int,

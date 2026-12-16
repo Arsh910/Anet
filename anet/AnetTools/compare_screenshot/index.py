@@ -1,5 +1,3 @@
-# pip install httpx pillow pyautogui
-
 import asyncio
 import base64
 import io
@@ -8,8 +6,6 @@ import os
 import re
 
 import httpx
-
-# ── Schema ────────────────────────────────────────────────────────────────────
 
 SCHEMA = {
     "type": "function",
@@ -55,17 +51,12 @@ SCHEMA = {
     },
 }
 
-# ── Config ────────────────────────────────────────────────────────────────────
-
 _VISION_MODEL = "google/gemini-flash-1.5"
 _API_URL = "https://openrouter.ai/api/v1/chat/completions"
 _REQUIRED: dict[str, list[str]] = {
     "take":    ["save_path"],
     "compare": ["before_path", "after_path", "expected_change"],
 }
-
-
-# ── Handlers ──────────────────────────────────────────────────────────────────
 
 def _do_take(inp: dict) -> dict:
     """
@@ -165,16 +156,10 @@ def _do_compare(inp: dict) -> dict:
 
     return parsed
 
-
-# ── Dispatch ──────────────────────────────────────────────────────────────────
-
 _HANDLERS = {
     "take":    _do_take,
     "compare": _do_compare,
 }
-
-
-# ── Public entry point ────────────────────────────────────────────────────────
 
 async def run(input: dict) -> dict:
     action = (input.get("action") or "").strip()

@@ -6,8 +6,8 @@ each one, and resolves by choosing @ours, @theirs, @base, or custom text.
 
 Supports both standard merge style and diff3 style (with base section).
 """
-from __future__ import annotations
 
+from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,36 +55,27 @@ SCHEMA = {
     },
 }
 
-# ── Conflict marker patterns ──────────────────────────────────────────────────
-
-_RE_START = re.compile(r'^<{7}(?: (.+))?$')   # <<<<<<< label
-_RE_BASE  = re.compile(r'^\|{7}')              # ||||||| (diff3 base start)
-_RE_SEP   = re.compile(r'^={7}$')              # =======
-_RE_END   = re.compile(r'^>{7}(?: (.+))?$')    # >>>>>>> label
-
-# Extensions to scan when listing conflicts in a directory
+_RE_START = re.compile(r'^<{7}(?: (.+))?$')  
+_RE_BASE  = re.compile(r'^\|{7}')              
+_RE_SEP   = re.compile(r'^={7}$')            
+_RE_END   = re.compile(r'^>{7}(?: (.+))?$')   
 _SCAN_EXTS: set[str] = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".c", ".cpp", ".h", ".hpp",
     ".java", ".rb", ".php", ".cs", ".swift", ".kt", ".yaml", ".yml", ".json",
     ".toml", ".md", ".txt", ".html", ".css", ".scss", ".sh", ".bash",
 }
 
-
-# ── Data structures ───────────────────────────────────────────────────────────
-
 @dataclass
 class Conflict:
     n: int
-    start_line: int      # 1-based, line of <<<<<<<
-    end_line: int        # 1-based, line of >>>>>>>
+    start_line: int                                  # 1-based, line of <<<<<<<
+    end_line: int                                    # 1-based, line of >>>>>>>
     ours_label: str
     theirs_label: str
     ours: list[str] = field(default_factory=list)    # raw lines (with \n)
     base: list[str] = field(default_factory=list)    # empty unless diff3
     theirs: list[str] = field(default_factory=list)  # raw lines (with \n)
 
-
-# ── Parser ────────────────────────────────────────────────────────────────────
 
 def _parse_conflicts(lines: list[str]) -> list[Conflict]:
     """Parse all conflict blocks from a list of raw lines."""
@@ -135,9 +126,6 @@ def _parse_conflicts(lines: list[str]) -> list[Conflict]:
 
     return conflicts
 
-
-# ── Resolution ────────────────────────────────────────────────────────────────
-
 def _apply_resolution(lines: list[str], conflict: Conflict, resolution: str) -> list[str]:
     """Replace the conflict block (start_line..end_line inclusive) with resolved content."""
     if resolution == "@ours":
@@ -147,7 +135,6 @@ def _apply_resolution(lines: list[str], conflict: Conflict, resolution: str) -> 
     elif resolution == "@base":
         replacement = conflict.base if conflict.base else conflict.ours
     else:
-        # Custom text — ensure it ends with a newline and split into lines
         text = resolution if resolution.endswith("\n") else resolution + "\n"
         replacement = text.splitlines(keepends=True)
 
@@ -155,8 +142,6 @@ def _apply_resolution(lines: list[str], conflict: Conflict, resolution: str) -> 
     after  = lines[conflict.end_line :]
     return before + replacement + after
 
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _read_lines(path: Path) -> list[str] | str:
     try:
@@ -171,8 +156,6 @@ def _preview(raw_lines: list[str], max_chars: int = 80) -> str:
     return text[:max_chars] + ("…" if len(text) > max_chars else "")
 
 
-# ── Entry point ───────────────────────────────────────────────────────────────
-
 async def run(params: dict) -> dict:
     action   = params.get("action", "")
     path_str = params.get("path", "").strip()
@@ -182,7 +165,6 @@ async def run(params: dict) -> dict:
 
     path = Path(path_str)
 
-    # ── list ─────────────────────────────────────────────────────────────────
     if action == "list":
         if path.is_dir():
             results = []
@@ -227,7 +209,6 @@ async def run(params: dict) -> dict:
             )
         return {"result": "\n".join(out)}
 
-    # ── show ──────────────────────────────────────────────────────────────────
     elif action == "show":
         n = params.get("conflict_n")
         if n is None:
@@ -253,7 +234,6 @@ async def run(params: dict) -> dict:
         )
         return {"result": "\n".join(parts)}
 
-    # ── resolve ───────────────────────────────────────────────────────────────
     elif action == "resolve":
         n          = params.get("conflict_n")
         resolution = params.get("resolution", "")
@@ -279,7 +259,6 @@ async def run(params: dict) -> dict:
         suffix = f"  {remaining} conflict(s) remaining." if remaining else "  File is clean ✓"
         return {"result": f"Resolved conflict {n} ({resolution}) in {path}.{suffix}"}
 
-    # ── resolve_all ───────────────────────────────────────────────────────────
     elif action == "resolve_all":
         resolution = params.get("resolution", "")
         if not resolution:
@@ -294,7 +273,6 @@ async def run(params: dict) -> dict:
         conflicts = _parse_conflicts(lines)
         if not conflicts:
             return {"result": f"No conflicts in {path}"}
-        # Apply in reverse order so earlier line numbers stay valid
         for c in reversed(conflicts):
             lines = _apply_resolution(lines, c, resolution)
         try:

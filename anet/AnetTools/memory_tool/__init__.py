@@ -22,8 +22,6 @@ from pathlib import Path
 
 from anet.core import memory_store
 
-# ── Schema (unchanged agent-facing contract) ────────────────────────────────────
-
 SCHEMA = {
     "type": "function",
     "function": {
@@ -94,9 +92,6 @@ SCHEMA = {
     },
 }
 
-
-# ── One-time migration of the legacy flat-file store ────────────────────────────
-
 _LEGACY_FILE = Path.home() / ".anet" / "memory.json"
 _migrated = False
 
@@ -131,7 +126,7 @@ def _migrate_legacy() -> None:
             content,
             tags=m.get("tags") or [],
             project_path=m.get("project_path") or None,
-            infer=False,                      # preserve every legacy fact verbatim
+            infer=False,                      
         )
         if r.get("saved"):
             count += 1
@@ -146,8 +141,6 @@ def _retire_legacy() -> None:
     except Exception:
         pass
 
-
-# ── Public read API (imported by engine + orchestrator) ─────────────────────────
 
 def search_memories(
     query: str,
@@ -171,21 +164,11 @@ def preference_memories(agent_name: str | None = None) -> list[dict]:
     return memory_store.standing_memories(agent_name)
 
 
-# ── Action handlers ────────────────────────────────────────────────────────────
-
 def _do_save(params: dict) -> dict:
     content = (params.get("content") or "").strip()
     if not content:
         return {"error": "content is required for save"}
-    # Explicit saves store verbatim (infer=False): when an agent or the user says
-    # "remember this", the exact text must be persisted — deterministic, free, and
-    # never silently dropped (mem0's infer=True may decide content isn't worth
-    # keeping, or swallow an LLM error and store nothing). Intelligent extraction /
-    # de-duplication is applied on the automatic conversation pass instead.
-    #
-    # classify_content=True lets the LLM label the memory's category + which agents
-    # it applies to (driven by the categories in anet.config.yaml) — no hardcoded
-    # 'preference' tag and no convention the model has to follow.
+
     return memory_store.add(
         content,
         tags=params.get("tags") or [],
@@ -234,8 +217,6 @@ def _do_clear(params: dict) -> dict:
     return r
 
 
-# ── Dispatch ───────────────────────────────────────────────────────────────────
-
 _HANDLERS = {
     "save":   _do_save,
     "search": _do_search,
@@ -253,8 +234,6 @@ async def run(params: dict) -> dict:
     if action not in _HANDLERS:
         return {"error": f"Unknown action '{action}'. Valid: {', '.join(_HANDLERS)}"}
     try:
-        # Handlers do blocking I/O (mem0 vector store + an LLM classify call on save),
-        # so run them off the event loop.
         return await asyncio.to_thread(_HANDLERS[action], params)
     except Exception as exc:
         return {"error": f"memory_tool {action} failed: {exc}"}

@@ -1,8 +1,3 @@
-# Required pip packages:
-#   All platforms:   pip install pyautogui Pillow
-#   Windows only:    pip install pywinauto
-#   Linux optional:  apt install xdotool wmctrl xclip
-
 import asyncio
 import base64
 import io
@@ -18,8 +13,6 @@ _IS_LINUX = sys.platform.startswith("linux")
 
 if _IS_WIN:
     import ctypes
-
-# ── SCHEMA ────────────────────────────────────────────────────────────────────
 
 SCHEMA = {
     "type": "function",
@@ -161,7 +154,6 @@ SCHEMA = {
     },
 }
 
-# ── Required parameters per action ────────────────────────────────────────────
 _REQUIRED: dict[str, list[str]] = {
     "find_path":         ["name"],
     "open_path":         ["path"],
@@ -176,7 +168,6 @@ _REQUIRED: dict[str, list[str]] = {
     "read_screen_text":  [],
 }
 
-# ── App aliases per platform ───────────────────────────────────────────────────
 
 _APP_ALIASES_WIN: dict[str, str] = {
     "file explorer":    "explorer",
@@ -234,19 +225,20 @@ def _app_aliases() -> dict[str, str]:
     return _APP_ALIASES_WIN
 
 
-# Directories skipped during find_path to avoid permission errors and huge trees
 _SKIP_DIRS: set[str] = {
+    
     # Windows
     "Windows", "System32", "SysWOW64", "WinSxS",
     "$Recycle.Bin", "$WINDOWS.~BT",
+    
     # Linux virtual filesystems
     "proc", "sys", "dev", "run",
+    
     # Common noise
     "node_modules", "__pycache__", ".git", ".svn",
+
 }
 
-
-# ── Platform helpers ───────────────────────────────────────────────────────────
 
 def _desktop():
     """pywinauto Desktop — Windows only."""
@@ -281,8 +273,6 @@ def _clipboard_paste(text: str) -> None:
         k32 = ctypes.windll.kernel32
         u32 = ctypes.windll.user32
 
-        # Fix for 64-bit Windows: default restype is c_int (32-bit), which truncates
-        # 64-bit heap pointers returned by GlobalAlloc/GlobalLock → access violation.
         k32.GlobalAlloc.restype   = ctypes.c_void_p
         k32.GlobalAlloc.argtypes  = [ctypes.c_uint, ctypes.c_size_t]
         k32.GlobalLock.restype    = ctypes.c_void_p
@@ -340,8 +330,6 @@ def _clipboard_paste(text: str) -> None:
                 "(apt install xclip  or  apt install xdotool)"
             )
 
-
-# ── Action handlers ────────────────────────────────────────────────────────────
 
 def _do_find_path(inp: dict) -> dict:
     name         = inp["name"]
@@ -442,7 +430,6 @@ def _do_open_app(inp: dict) -> dict:
             return {"error": f"Failed to open '{app_name}': {err or 'app not found'}"}
 
     else:  # Linux
-        # Try to activate an existing window first
         activated = False
         try:
             result = subprocess.run(
@@ -587,7 +574,7 @@ return "not found"
         except FileNotFoundError:
             return {"error": "osascript not available"}
 
-    else:  # Linux — try xdotool, then wmctrl
+    else:  # Linux
         try:
             result = subprocess.run(
                 ["xdotool", "search", "--name", title, "windowactivate"],
@@ -633,7 +620,6 @@ def _do_click_element(inp: dict) -> dict:
     element_type  = inp.get("element_type")
     coords        = inp.get("coords")
 
-    # Coords-only: works on all platforms
     if coords and not (element_title or element_type):
         if window_title:
             focus_res = _do_focus_window({"title": window_title})
@@ -657,7 +643,6 @@ def _do_click_element(inp: dict) -> dict:
             )
         }
 
-    # Windows: full element lookup via pywinauto
     if not window_title:
         return {"error": "'window_title' is required when clicking a UI element by name or type"}
 
@@ -800,8 +785,6 @@ end tell
             return {"error": "xdotool not found — install with: apt install xdotool"}
 
 
-# ── Composite action ───────────────────────────────────────────────────────────
-
 def _do_launch_and_type(inp: dict) -> dict:
     app_name = inp["app_name"]
     text     = inp["text"]
@@ -847,13 +830,10 @@ def _do_launch_and_type(inp: dict) -> dict:
         _clipboard_paste(text)
         return {"success": True, "message": f"Opened {app_name} and typed text (window title not detected)."}
     else:
-        # Mac: open -a already brought the app to front; Linux: windowactivate did it
         time.sleep(0.3)
         _clipboard_paste(text)
         return {"success": True, "message": f"Opened {app_name} and typed text."}
 
-
-# ── Action inference ───────────────────────────────────────────────────────────
 
 def _infer_action(inp: dict) -> str | None:
     if inp.get("path"):                                              return "open_path"
@@ -869,8 +849,6 @@ def _infer_action(inp: dict) -> str | None:
     return None
 
 
-# ── Dispatch table ─────────────────────────────────────────────────────────────
-
 _HANDLERS = {
     "find_path":         _do_find_path,
     "open_path":         _do_open_path,
@@ -885,8 +863,6 @@ _HANDLERS = {
     "read_screen_text":  _do_read_screen_text,
 }
 
-
-# ── Public entry point ─────────────────────────────────────────────────────────
 
 async def run(input: dict) -> dict:
     action = (input.get("action") or "").strip()

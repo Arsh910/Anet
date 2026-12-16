@@ -78,8 +78,6 @@ SCHEMA = {
     },
 }
 
-# ── Language detection ────────────────────────────────────────────────────────
-
 _LANG_BY_EXT: dict[str, str] = {
     ".py": "python", ".pyi": "python",
     ".go": "go",
@@ -90,14 +88,12 @@ _LANG_BY_EXT: dict[str, str] = {
     ".rs": "rust",
 }
 
-# languageId sent in textDocument/didOpen
 _LANG_ID: dict[str, str] = {
     "python": "python", "go": "go",
     "typescript": "typescript", "javascript": "javascript",
     "c": "c", "cpp": "cpp", "rust": "rust",
 }
 
-# Adapter commands, tried in order — first whose binary exists is used.
 _ADAPTERS: dict[str, list[dict]] = {
     "python": [
         {"cmd": ["pylsp"],                              "install": "pip install python-lsp-server"},
@@ -123,7 +119,6 @@ _ADAPTERS: dict[str, list[dict]] = {
     ],
 }
 
-# Files that mark a project root, per language
 _ROOT_MARKERS: dict[str, list[str]] = {
     "python":     ["pyproject.toml", "setup.py", "setup.cfg", "pyrightconfig.json"],
     "go":         ["go.mod", "go.work"],
@@ -162,8 +157,6 @@ _CLIENT_CAPABILITIES = {
 }
 
 
-# ── URI helpers ───────────────────────────────────────────────────────────────
-
 def _to_uri(path: Path) -> str:
     return path.resolve().as_uri()
 
@@ -173,13 +166,10 @@ def _from_uri(uri: str) -> Path:
     if not uri.startswith("file://"):
         return Path(uri)
     rest = unquote(uri[7:])
-    # Windows: file:///C:/path  →  uri[7:] = /C:/path  →  strip leading /
     if sys.platform == "win32" and re.match(r"^/[A-Za-z]:", rest):
         rest = rest[1:]
     return Path(rest)
 
-
-# ── Language / root detection ─────────────────────────────────────────────────
 
 def _detect_lang(path: Path, override: Optional[str] = None) -> Optional[str]:
     if override:
@@ -210,15 +200,11 @@ def _resolve_cmd(lang: str) -> Optional[tuple[list[str], str]]:
     return None
 
 
-# ── Wire protocol ─────────────────────────────────────────────────────────────
-
 def _encode(msg: dict) -> bytes:
     body = json.dumps(msg).encode("utf-8")
     header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
     return header + body
 
-
-# ── LSP server ────────────────────────────────────────────────────────────────
 
 class _LSPServer:
     def __init__(self, key: str, cmd: list[str], root: Path, lang: str):
@@ -234,8 +220,6 @@ class _LSPServer:
         self._open_files:   dict[str, int] = {}      # uri → version
         self._reader_task:  Optional[asyncio.Task] = None
         self.capabilities:  dict = {}
-
-    # ── Startup ──────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
         kwargs: dict = {
@@ -288,8 +272,6 @@ class _LSPServer:
         if self._reader_task:
             self._reader_task.cancel()
 
-    # ── Background reader ─────────────────────────────────────────────────────
-
     async def _reader_loop(self) -> None:
         buf = bytearray()
         try:
@@ -329,7 +311,6 @@ class _LSPServer:
 
     def _dispatch(self, msg: dict) -> None:
         if "id" in msg and "method" not in msg:
-            # Response to one of our requests
             fut = self._pending.pop(msg["id"], None)
             if fut and not fut.done():
                 if msg.get("error"):
@@ -345,9 +326,6 @@ class _LSPServer:
             evt = self._diag_events.get(uri)
             if evt:
                 evt.set()
-        # All other notifications ($/progress, window/logMessage, etc.) are silently ignored.
-
-    # ── Low-level send ────────────────────────────────────────────────────────
 
     async def _write(self, data: bytes) -> None:
         self._proc.stdin.write(data)
@@ -370,8 +348,6 @@ class _LSPServer:
     async def _send_notification(self, method: str, params) -> None:
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
         await self._write(_encode(msg))
-
-    # ── Document management ───────────────────────────────────────────────────
 
     async def open_file(self, path: Path) -> str:
         """Open a file in the LSP server (didOpen) and return its URI."""
@@ -404,10 +380,7 @@ class _LSPServer:
             })
         return uri
 
-    # ── Diagnostics ───────────────────────────────────────────────────────────
-
     async def get_diagnostics(self, path: Path, timeout: float = 5.0) -> list:
-        # Clear stale event so we catch a fresh notification
         uri = _to_uri(path)
         self._diag_events[uri] = asyncio.Event()
         await self.sync_file(path)
@@ -418,8 +391,6 @@ class _LSPServer:
         finally:
             self._diag_events.pop(uri, None)
         return self._diagnostics.get(uri, [])
-
-    # ── Requests ──────────────────────────────────────────────────────────────
 
     async def hover(self, path: Path, line: int, col: int):
         uri = await self.open_file(path)
@@ -458,8 +429,6 @@ class _LSPServer:
         })
 
 
-# ── Server registry ───────────────────────────────────────────────────────────
-
 _REGISTRY: dict[str, _LSPServer] = {}
 
 
@@ -493,8 +462,6 @@ async def _get_server(path: Path, root: Optional[Path], lang_override: Optional[
     return server
 
 
-# ── Text edit application (for rename) ───────────────────────────────────────
-
 def _apply_edits_to_string(content: str, edits: list[dict]) -> str:
     """Apply a list of LSP TextEdits in reverse order (bottom-to-top)."""
     lines = content.split("\n")
@@ -521,7 +488,7 @@ def _apply_workspace_edit(edit: dict) -> list[str]:
     if "documentChanges" in edit:
         for change in edit["documentChanges"]:
             if "kind" in change:
-                continue  # skip resource ops (create/rename/delete) for safety
+                continue 
             uri  = change["textDocument"]["uri"]
             edits_by_uri.setdefault(uri, []).extend(change.get("edits", []))
     elif "changes" in edit:
@@ -540,8 +507,6 @@ def _apply_workspace_edit(edit: dict) -> list[str]:
             results.append(f"  [error] {p}: {exc}")
     return results
 
-
-# ── Output formatters ─────────────────────────────────────────────────────────
 
 def _fmt_pos(pos: dict) -> str:
     return f"{pos['line']+1}:{pos['character']+1}"
@@ -595,15 +560,12 @@ def _fmt_symbols(symbols: list, indent: int = 0) -> list[str]:
     return lines
 
 
-# ── Entry point ───────────────────────────────────────────────────────────────
-
 async def run(params: dict) -> dict:
     action   = params.get("action", "")
     path_str = params.get("path", "").strip()
     lang_ovr = params.get("language")
     root_str = params.get("root", "").strip()
 
-    # ── status ────────────────────────────────────────────────────────────────
     if action == "status":
         stop_key = params.get("stop", "").strip()
         if stop_key and stop_key in _REGISTRY:
@@ -618,7 +580,6 @@ async def run(params: dict) -> dict:
             lines.append(f"  [{k}]  {srv.lang}  root={srv.root}  status={state}")
         return {"result": "\n".join(lines)}
 
-    # All other actions require a file path
     if not path_str:
         return {"error": "path is required"}
 
@@ -633,7 +594,6 @@ async def run(params: dict) -> dict:
     except (ValueError, RuntimeError) as exc:
         return {"error": str(exc)}
 
-    # ── diagnostics ───────────────────────────────────────────────────────────
     if action == "diagnostics":
         try:
             diags = await srv.get_diagnostics(path)
@@ -656,7 +616,6 @@ async def run(params: dict) -> dict:
             lines.append(f"  {sev:7}  line {ln}:{col}{tag}  {msg}")
         return {"result": "\n".join(lines)}
 
-    # ── hover ─────────────────────────────────────────────────────────────────
     elif action == "hover":
         line = params.get("line")
         col  = params.get("col", 0)
@@ -668,7 +627,6 @@ async def run(params: dict) -> dict:
             return {"error": f"hover failed: {exc}"}
         return {"result": _fmt_hover(result)}
 
-    # ── definition ───────────────────────────────────────────────────────────
     elif action == "definition":
         line = params.get("line")
         col  = params.get("col", 0)
@@ -686,7 +644,6 @@ async def run(params: dict) -> dict:
             lines.append(f"  {_fmt_location(loc, srv.root)}")
         return {"result": "\n".join(lines)}
 
-    # ── references ───────────────────────────────────────────────────────────
     elif action == "references":
         line = params.get("line")
         col  = params.get("col", 0)
@@ -703,7 +660,6 @@ async def run(params: dict) -> dict:
             lines.append(f"  {_fmt_location(loc, srv.root)}")
         return {"result": "\n".join(lines)}
 
-    # ── rename ───────────────────────────────────────────────────────────────
     elif action == "rename":
         line     = params.get("line")
         col      = params.get("col", 0)
@@ -725,7 +681,6 @@ async def run(params: dict) -> dict:
         lines.extend(applied)
         return {"result": "\n".join(lines)}
 
-    # ── symbols ───────────────────────────────────────────────────────────────
     elif action == "symbols":
         try:
             result = await srv.document_symbols(path)

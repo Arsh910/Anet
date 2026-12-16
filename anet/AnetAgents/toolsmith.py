@@ -120,11 +120,10 @@ TOOLSMITH_SYSTEM_PROMPT = (
 TOOLSMITH_AGENT: dict = {
     "name": "toolsmith",
     "system_prompt": TOOLSMITH_SYSTEM_PROMPT,
-    # model / provider are injected at call time (main.py) — manager model by default.
     "model": None,
     "provider": None,
     "tools": ["glob_tool", "grep_tool", "file_tool", "edit_tool", "shell_tool", "registrar"],
-    "task_types": [],          # never routed to by the planner
+    "task_types": [],
     "max_steps": 40,
     "enabled": True,
     "_standalone": True,

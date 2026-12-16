@@ -126,13 +126,8 @@ def _python_search(
     if root.is_file():
         files = [root]
     else:
-        # os.walk with onerror lets us SKIP unreadable dirs (Windows reparse
-        # points / dangling symlinks raise WinError 1920, permission-denied, etc.)
-        # instead of aborting the whole search — rglob() raises mid-iteration on
-        # those and takes the entire grep down with it.
         import os
         for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
-            # Prune excluded dirs in place so os.walk never descends into them.
             dirnames[:] = [d for d in dirnames if d not in _EXCLUDE_DIRS]
             for fn in filenames:
                 p = Path(dirpath) / fn
@@ -142,7 +137,7 @@ def _python_search(
                     if not p.is_file() or p.stat().st_size > _MAX_FILE_BYTES:
                         continue
                 except OSError:
-                    continue   # broken symlink / inaccessible entry — skip it
+                    continue 
                 files.append(p)
         files.sort()
 
@@ -218,14 +213,12 @@ async def run(params: dict) -> dict:
     if not search_path.exists():
         return {"error": f"Path not found: {search_path}"}
 
-    # ── Try ripgrep first ─────────────────────────────────────────────────────
     rg_args = [pattern, str(search_path), "--no-heading"]
 
     if output_mode == "files_with_matches":
         rg_args += ["-l"]
     elif output_mode == "count":
         rg_args += ["-c"]
-    # content mode: default (show matching lines)
 
     if case_insens:
         rg_args += ["-i"]
@@ -242,16 +235,13 @@ async def run(params: dict) -> dict:
     if head_limit:
         rg_args += [f"--max-count={head_limit}"]
 
-    # Always exclude noisy dirs
     for d in _EXCLUDE_DIRS:
         rg_args += [f"--glob=!{d}"]
 
     output, ok = await _run_rg(rg_args)
     if ok or (not ok and output):
-        # rg returns exit code 1 for "no matches" but still succeeds
         return {"result": output.strip() or "(no matches)"}
 
-    # ── Python fallback ───────────────────────────────────────────────────────
     re_flags = re.IGNORECASE if case_insens else 0
     return _python_search(
         pattern, search_path, glob_pat or None, re_flags,

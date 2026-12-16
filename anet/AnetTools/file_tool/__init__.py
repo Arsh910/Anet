@@ -19,26 +19,10 @@ try:
 except ImportError:
     _HAS_S2T = False
 
-
-# Read cap. An uncapped read_file is the single biggest source of context
-# bloat: the whole file lands in the trajectory and is then resent to the model
-# on EVERY subsequent step of the task. Reading anet/cli/app.py alone put ~30k
-# tokens into context in a measured run. Capping at ingestion beats trimming
-# afterwards — the bulk never gets paid for even once, and (unlike rewriting
-# history) it doesn't invalidate the prompt cache. The model is told exactly
-# how to page for the rest, so nothing is unreachable.
 _MAX_READ_LINES = 2000
 _MAX_READ_CHARS = 40_000
-# Per-line cap. Total-line/char caps don't stop a SINGLE giant line (minified JS,
-# one-line JSON, a base64 blob) from eating the whole char budget and dumping
-# garbage into context that's then resent every step. Clamp each line too.
 _MAX_LINE_LENGTH = 2000
 
-
-# ── Sensitive-file guard ──────────────────────────────────────────────────────
-# Content reads of these land secrets in the agent trajectory, which is then
-# resent to the remote model provider on every subsequent step. Block them.
-# Only very-low-false-positive patterns (ported from kimi-cli's sensitive.py).
 _SENSITIVE_PATTERNS = [
     ".env", ".env.*",
     "id_rsa", "id_ed25519", "id_ecdsa",
@@ -60,8 +44,6 @@ def _is_sensitive_file(path: str) -> bool:
             return True
     return False
 
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def _truncate_line(line: str) -> str:
     if len(line) <= _MAX_LINE_LENGTH:
@@ -90,10 +72,6 @@ def _cap_read(text: str, path: str) -> tuple[str, dict]:
         kept = out.splitlines()
 
     if not reason:
-        # No total-cap trip. If a long line was clamped, return the clamped text
-        # (not the raw original) so the clamp holds; otherwise return text verbatim.
-        # `truncated` is set either way it fires: one flag means "you did not see
-        # all of this file", so a caller checking it can't miss the clamp case.
         if any_clamped:
             return out, {"truncated": True, "line_clamped": True,
                          "total_lines": total, "lines_shown": total}
@@ -118,15 +96,11 @@ def _anet_files_dir() -> Path:
         return Path(__file__).parents[3] / "anet_files"
 
 
-# Actions that only look at a file. Reads resolve differently from writes —
-# see _resolve_safe_path.
 _READ_ACTIONS = {
     "read_file", "read_lines", "get_file_info", "list_directory",
     "search_files", "parse_csv", "parse_json",
 }
 
-# Actions that return file *contents* (not just metadata) — the ones that would
-# leak secrets into the trajectory. get_file_info/list_directory are safe.
 _CONTENT_READ_ACTIONS = {"read_file", "read_lines", "parse_csv", "parse_json"}
 
 
@@ -147,7 +121,6 @@ def _resolve_safe_path(path: str, agent: str, *, for_read: bool = False) -> Path
     if p.is_absolute():
         return p
 
-    # code_agent works inside the repo by design.
     if agent == "code_agent":
         return p
 
@@ -177,8 +150,6 @@ def _read_text(p: Path) -> str:
     except UnicodeDecodeError:
         return p.read_text(encoding="latin-1")
 
-
-# ── Action implementations ────────────────────────────────────────────────────
 
 def _read_file(params: dict) -> dict:
     path = params.get("path", "")
@@ -398,11 +369,6 @@ def _parse_json(params: dict) -> dict:
 
 def _read_lines(params: dict) -> dict:
     path = params.get("path", "")
-    # The schema advertises start_line/end_line, so that is what models send;
-    # the bare start/end spellings are kept as a fallback. Reading only the
-    # latter meant every call silently returned the default first 50 lines,
-    # whatever range was requested — which made paging through a large file
-    # impossible without any visible error.
     start = int(params.get("start_line", params.get("start", 1)) or 1)
     end   = int(params.get("end_line", params.get("end", 50)) or 50)
     p = Path(path)
@@ -491,27 +457,21 @@ _DISPATCH = {
 }
 
 
-# ── Entry point ───────────────────────────────────────────────────────────────
-
 async def run(params: dict) -> dict:
     action = (params.get("action") or "").strip()
     agent  = (params.get("_agent_name") or "agent").strip()
     if not action:
         return {"error": "action is required"}
 
-    # Pre-resolve common path parameters to keep agent files out of the Anet root
     _for_read = action in _READ_ACTIONS
     for key in ["path", "src", "dst", "root", "output_zip", "zip_path", "extract_to"]:
         if key in params and isinstance(params[key], str) and params[key].strip():
             params[key] = str(_resolve_safe_path(params[key], agent, for_read=_for_read))
 
-    # zip_files uses a list of paths — these are sources being read into the zip
     if "paths" in params and isinstance(params["paths"], list):
         params["paths"] = [str(_resolve_safe_path(p, agent, for_read=True))
                            for p in params["paths"]]
 
-    # Block content reads of secret files — they'd land in the trajectory and be
-    # resent to the model provider every step. Metadata actions stay allowed.
     if action in _CONTENT_READ_ACTIONS and _is_sensitive_file(params.get("path", "")):
         return {"error": (
             f"Reading '{params.get('path')}' is blocked — it matches a sensitive-file "
@@ -529,8 +489,6 @@ async def run(params: dict) -> dict:
     except Exception as exc:
         return {"error": f"{action} failed — {exc}"}
 
-
-# ── Schema ────────────────────────────────────────────────────────────────────
 
 SCHEMA = {
     "type": "function",

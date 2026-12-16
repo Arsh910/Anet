@@ -132,8 +132,6 @@ async def run(params: dict) -> dict:
     if not _agents:
         return {"error": "orchestrate_tool is not configured (no agents available)."}
 
-    # Recursion guard — shared with spawn_tool so both delegation paths count
-    # against one depth. Only the top-level agent loop may orchestrate.
     from anet.AnetTools.spawn_tool import _spawn_depth
     depth = _spawn_depth.get()
     if depth >= 1:

@@ -58,8 +58,6 @@ SCHEMA = {
     },
 }
 
-# ── Staleness tracking ────────────────────────────────────────────────────────
-# Records (mtime, size) when a file is read so we can detect concurrent changes.
 
 _read_cache: dict[str, tuple[float, int]] = {}
 
@@ -73,13 +71,11 @@ def _is_stale(path: Path) -> bool:
     """True if the file changed on disk since the agent last read it."""
     key = str(path)
     if key not in _read_cache:
-        return False   # never read → not stale, just untracked
+        return False 
     stat = path.stat()
     cached_mtime, cached_size = _read_cache[key]
     return stat.st_mtime != cached_mtime or stat.st_size != cached_size
 
-
-# ── Entry point ───────────────────────────────────────────────────────────────
 
 async def run(params: dict) -> dict:
     path_str   = params.get("path", "").strip()
@@ -94,7 +90,6 @@ async def run(params: dict) -> dict:
 
     path = Path(path_str)
 
-    # ── File creation mode (old_string == '') ─────────────────────────────────
     if old_string == "":
         if path.exists():
             return {"error": f"File already exists: {path}. Use old_string/new_string to edit it."}
@@ -103,14 +98,11 @@ async def run(params: dict) -> dict:
         _record_read(path)
         return {"result": f"Created: {path}"}
 
-    # ── File must exist for editing ───────────────────────────────────────────
     if not path.exists():
-        # Suggest similar filenames
         siblings = [p.name for p in path.parent.glob("*") if p.is_file()] if path.parent.exists() else []
         hint = f" Similar files nearby: {', '.join(siblings[:5])}" if siblings else ""
         return {"error": f"File not found: {path}.{hint}"}
 
-    # ── Staleness check ───────────────────────────────────────────────────────
     if _is_stale(path):
         return {
             "error": (
@@ -119,13 +111,11 @@ async def run(params: dict) -> dict:
             )
         }
 
-    # ── Read current content ──────────────────────────────────────────────────
     try:
         content = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return {"error": f"Could not read file: {exc}"}
 
-    # ── Find + replace via the multi-strategy fuzzy matcher ───────────────────
     updated, match_count, strategy, error = fuzzy_find_and_replace(
         content, old_string, new_string, replace_all,
     )
@@ -139,9 +129,8 @@ async def run(params: dict) -> dict:
     except OSError as exc:
         return {"error": f"Could not write file: {exc}"}
 
-    _record_read(path)   # update cache so next edit doesn't see false staleness
+    _record_read(path)
 
-    # ── Generate unified diff for visibility ─────────────────────────────────
     diff_lines = list(difflib.unified_diff(
         content.splitlines(keepends=True),
         updated.splitlines(keepends=True),
@@ -150,9 +139,6 @@ async def run(params: dict) -> dict:
         lineterm="\n",
     ))
     diff_text = "".join(diff_lines).rstrip()
-
-    # Note when a non-exact strategy matched so the model knows its old_string
-    # drifted from the file — useful signal for it to read more carefully next time.
     strat_note = f" via {strategy} match" if strategy and strategy != "exact" else ""
     summary = f"Edited {path} ({match_count} occurrence(s) replaced{strat_note})"
     result  = f"{summary}\n\n{diff_text}" if diff_text else summary
