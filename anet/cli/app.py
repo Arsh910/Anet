@@ -32,6 +32,7 @@ from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
+from rich.markup import escape as _escape_markup
 
 try:
     from prompt_toolkit import PromptSession
@@ -129,7 +130,8 @@ def _check_api_keys() -> None:
         if not agent.get("enabled"):
             continue
         ov = overrides.get(agent["name"], {})
-        provider = ov.get("provider") or agent.get("provider") or "openrouter"
+        provider = (ov.get("provider") or agent.get("provider")
+                    or _manager_config().get("provider") or "openrouter")
         providers_in_use.add(provider)
     # Warn for missing keys
     missing = []
@@ -144,11 +146,27 @@ def _check_api_keys() -> None:
     if missing:
         console.print("  [dim]→ run [accent]/keys[/accent] to set your API keys.[/dim]")
 
+    # Subscription backends: no key — the CLI must be installed and logged in.
+    try:
+        from anet.core import backends as _be
+        for name in sorted({_be.canonical(p) for p in providers_in_use if _be.is_cli(p)}):
+            ok, detail = _be.get(name).status()
+            if not ok:
+                console.print(f"  [yellow]WARNING:[/yellow] {name}: {detail}")
+    except Exception as exc:
+        console.print(f"  [yellow]WARNING:[/yellow] could not check subscription backends: {exc}")
+
 # Console carries the active theme's named styles ("accent", "assistant"), so all
 # [accent]…/border_style="accent" markup recolors when the theme changes. The theme
 # is per-pack, so it's (re)applied after the home/pack is resolved and on /changepack.
 from anet.cli import theme as _theme
 console = Console(theme=_theme.rich_theme())
+
+# Re-lay out the conversation when the window is resized (see reflow.py).
+from anet.cli.reflow import Reflow as _Reflow
+_reflow = _Reflow(console)
+
+
 _theme_applied = False
 
 
@@ -549,9 +567,9 @@ def _print_startup_summary(enabled_agents: list[dict], tool_map: dict) -> None:
     if not _bannered:
         console.rule(f"[bold green]{_ASSISTANT_NAME}[/bold green]")
     _mcfg     = _manager_config()
-    _m_model  = _mcfg.get("model") or "gemini-2.5-pro"
-    _m_prov   = _mcfg.get("provider") or "google"
-    _m_label  = f"{_m_model}" + (f" [{_m_prov}]" if _m_prov != "google" else "")
+    from rich.markup import escape as _escape
+    _m_label  = _escape(_model_label(_mcfg.get("model") or "gemini-2.5-pro",
+                                     _mcfg.get("provider") or "google"))
     console.print(f"[dim]Manager: {_m_label} — plans and coordinates all requests[/dim]")
     console.print()
 
@@ -682,8 +700,10 @@ async def _read_input(prompt_text: str, cancellable: bool = False, framed: bool 
         # anchored to the input line AND height-bounded (show_frame fills the rest of
         # the terminal; bottom_toolbar pins to the bottom of the whole viewport). Once
         # Enter is hit, the raw line is erased and reprinted as a full boxed panel.
+        await _reflow.replay_if_changed()   # catch a resize that happened mid-turn
         try:
-            result = await session.prompt_async(prompt_text)
+            with _reflow.track(session.app):
+                result = await session.prompt_async(prompt_text)
         finally:
             _esc_cancels = False
         if result is _CANCEL:
@@ -699,38 +719,103 @@ async def _read_input(prompt_text: str, cancellable: bool = False, framed: bool 
 
 # ── Confirmation UI ───────────────────────────────────────────────────────────
 
-def _confirm_summary(tool: str, action: str, args: dict) -> str:
-    """Build a human-readable description of what the agent wants to do."""
+_CONFIRM_BODY_LINES = 10      # longest command/code/diff shown before "+N more lines"
+
+
+def _clip_lines(text: str, n: int = _CONFIRM_BODY_LINES) -> tuple[str, int]:
+    lines = (text or "").rstrip("\n").splitlines() or [""]
+    return "\n".join(lines[:n]), max(0, len(lines) - n)
+
+
+def _confirm_view(tool: str, action: str, args: dict):
+    """What the permission card shows: (title, body renderable, one-line summary).
+
+    The body is the thing being approved, shown in full (up to a few lines) and
+    readable — a command or script is syntax-highlighted and wrapped, an edit is
+    a small red/green diff. The one-line summary is what stays on screen after
+    the decision, so the scrollback keeps a compact record instead of the card."""
+    from rich.syntax import Syntax
+
+    def code_block(code: str, lexer: str):
+        shown, more = _clip_lines(code)
+        parts = [Syntax(shown, lexer, word_wrap=True, background_color="default",
+                        theme="ansi_dark")]
+        if more:
+            parts.append(Text(f"… {more} more line{'s' if more != 1 else ''}", style="dim"))
+        return Group(*parts)
+
     if tool == "shell_tool":
-        cmd = args.get("command", "?")
-        cwd = args.get("cwd", "")
-        lines = [f"run: [bold]{cmd}[/bold]"]
-        if cwd:
-            lines.append(f"  [dim]cwd: {cwd}[/dim]")
-        return "\n  [dim]│[/dim]  ".join(lines)
+        cmd = str(args.get("command") or "?")
+        lexer = "powershell" if sys.platform == "win32" else "bash"
+        parts = [code_block(cmd, lexer)]
+        if args.get("cwd"):
+            parts.append(Text(f"in {args['cwd']}", style="dim"))
+        return "Run this command?", Group(*parts), f"shell  {cmd}"
+
+    if tool == "code_execution":
+        code = str(args.get("code") or "")
+        first = next((l for l in code.splitlines() if l.strip()), "")
+        return "Run this Python code?", code_block(code, "python"), f"python  {first}"
+
     if tool == "edit_tool":
-        path = args.get("path", "?")
-        old  = (args.get("old_string") or "")[:60].replace("\n", "↵")
-        new  = (args.get("new_string") or "")[:60].replace("\n", "↵")
-        return f"edit: [bold]{path}[/bold]\n  [dim]│[/dim]  [red]- {old}[/red]\n  [dim]│[/dim]  [green]+ {new}[/green]"
+        path = str(args.get("path") or "?")
+        old, o_more = _clip_lines(args.get("old_string") or "", 5)
+        new, n_more = _clip_lines(args.get("new_string") or "", 5)
+        body = Text()
+        body.append(f"{path}\n", style="bold")
+        for line in old.splitlines():
+            body.append(f"- {line}\n", style="red")
+        if o_more:
+            body.append(f"  … {o_more} more removed\n", style="dim")
+        for line in new.splitlines():
+            body.append(f"+ {line}\n", style="green")
+        if n_more:
+            body.append(f"  … {n_more} more added\n", style="dim")
+        body.rstrip()
+        return "Edit this file?", body, f"edit  {path}"
+
     if tool == "file_tool":
-        path = args.get("path") or args.get("src") or args.get("output_zip") or "?"
-        return f"{action}: [bold]{path}[/bold]"
+        verb = (action or "change").replace("_", " ")
+        src = args.get("src") or args.get("path")
+        dst = args.get("dst") or args.get("output_zip") or args.get("extract_to")
+        body = Text()
+        body.append(f"{verb}  ", style="dim")
+        body.append(str(src or dst or "?"), style="bold")
+        if src and dst:
+            body.append("  →  ", style="dim")
+            body.append(str(dst), style="bold")
+        if action == "write_file" and args.get("content"):
+            shown, more = _clip_lines(str(args["content"]), 4)
+            body.append("\n" + shown, style="dim")
+            if more:
+                body.append(f"\n… {more} more lines", style="dim")
+        return f"{verb.capitalize()}?", body, f"{verb}  {src or dst or '?'}"
+
     if tool == "download_file":
-        url = args.get("url", "?")
-        fn  = args.get("filename")
-        tail = f"\n  [dim]│[/dim]  [dim]save as: {fn}[/dim]" if fn else ""
-        return f"download: [bold]{url}[/bold]{tail}"
+        url = str(args.get("url") or "?")
+        body = Text(url, style="bold")
+        if args.get("filename"):
+            body.append(f"\nsave as {args['filename']}", style="dim")
+        return "Download this file?", body, f"download  {url}"
+
     if tool == "memory_tool":
         if action == "clear":
-            return "memory: [bold red]CLEAR ALL memories[/bold red]"
-        if action == "delete":
-            return f"memory: delete [bold]{args.get('id', '?')}[/bold]"
-        return f"memory: [bold]{action}[/bold]"
+            return ("Clear ALL memories?", Text("Every saved memory will be deleted.", style="bold red"),
+                    "memory  clear all")
+        return (f"Memory: {action}?", Text(str(args.get("id") or ""), style="bold"),
+                f"memory  {action} {args.get('id', '')}".rstrip())
+
     if tool == "open_app":
         target = args.get("app_name") or args.get("window_title") or "?"
-        return f"{action}: [bold]{target}[/bold]"
-    return f"{tool}: {action}"
+        detail = args.get("text") or args.get("keys") or ""
+        body = Text(str(target), style="bold")
+        if detail:
+            body.append(f"\n{_fit(detail, 200)}", style="dim")
+        return f"Desktop: {(action or '').replace('_', ' ')}?", body, f"{action}  {target}"
+
+    shown = {k: v for k, v in args.items() if not k.startswith("_")}
+    return (f"Allow {tool}?", Text(_fit(json.dumps(shown, default=str), 400), style="dim"),
+            f"{tool}  {action}")
 
 
 def _dest_key(tool: str, args: dict) -> str | None:
@@ -752,72 +837,116 @@ def _dest_key(tool: str, args: dict) -> str | None:
     return None
 
 
+# Tools the user said "don't ask again" for, for the rest of this session.
+_SESSION_ALLOWED: set[str] = set()
+
+
 def _make_confirm_fn(live: "Live") -> callable:
-    """Returns a confirmation callback that pauses the spinner and asks the user.
-    Uses an asyncio.Lock so concurrent tool calls queue up — never interleave."""
+    """Returns a confirmation callback: pauses the spinner, shows one permission
+    card with a single-key menu (y / a / s / n, ↑↓ + Enter, or click), then
+    replaces the card with a one-line record of the decision.
+    An asyncio.Lock queues concurrent tool calls so prompts never interleave."""
     _allow_all      = [False]
     _allow_download = [False]   # set after the first approved download — ask once per turn
     _lock = asyncio.Lock()
 
+    def _pre_approved(tool: str) -> bool:
+        return (_allow_all[0] or tool in _SESSION_ALLOWED
+                or (tool == "download_file" and _allow_download[0]))
+
     async def _confirm(tool: str, action: str, args: dict) -> bool:
-        if _allow_all[0] or (tool == "download_file" and _allow_download[0]):
+        if _pre_approved(tool):
             return True
 
         async with _lock:
-            # Another confirm may have set allow_all / allow_download while we waited
-            if _allow_all[0] or (tool == "download_file" and _allow_download[0]):
+            # Another prompt may have granted this while we waited.
+            if _pre_approved(tool):
                 return True
 
-            summary  = _confirm_summary(tool, action, args)
+            title, body, short = _confirm_view(tool, action, args)
             dest_key = _dest_key(tool, args)
-            choices  = "y = yes · n = no · a = allow all remaining"
+            tool_label = tool.removesuffix("_tool").replace("_", " ")
+            options = [
+                ("y", "Yes"),
+                ("a", "Yes, and don't ask again this turn"),
+                ("s", f"Yes, and always allow {tool_label} this session"),
+            ]
             if dest_key:
-                choices += " · p = choose a different path"
+                options.append(("p", "Yes, but save to a different path…"))
+            options.append(("n", "No"))
+
+            def _card(width: int | None = None):
+                w = width or console.width
+                return Padding(
+                    Panel(body, title=f"[bold]{_escape_markup(title)}[/bold]", title_align="left",
+                          border_style="accent", padding=(0, 1),
+                          width=max(min(w - 4, 110), 20)),
+                    (1, 0, 0, 2), expand=False)   # no trailing pad to full width
+
+            def _card_ansi(width: int) -> str:
+                with console.capture() as cap:
+                    console.print(_card(width), width=width)
+                return cap.get()
 
             live.stop()
-            console.print()
-            console.print(f"  [bold accent]┌─ Permission required[/bold accent]")
-            console.print(f"  [accent]│[/accent]  {summary}")
-            console.print(f"  [accent]└─[/accent] [dim]{choices}[/dim]")
-
-            async def _read(prompt: str) -> str:
-                _pause_esc_watcher()   # release stdin so this prompt can read it
-                try:
+            _pause_esc_watcher()   # release stdin so the menu can read it
+            try:
+                raw = await _inline_select(
+                    title, options, header_ansi=_card_ansi,
+                    hotkeys={v: v for v, _l in options}, escape_value="n",
+                    footer="y / a / s / n  ·  ↑↓ Enter  ·  Esc = no")
+                if raw is _SENTINEL:
+                    # No interactive terminal: print the card, read a line.
+                    console.print(_card())
+                    keys = " · ".join(f"{v} = {l}" for v, l in options)
+                    console.print(f"  [dim]{_escape_markup(keys)}[/dim]")
                     if _HAS_PT and _pt_session is not None:
-                        return await _pt_session.prompt_async(prompt)
-                    loop = asyncio.get_event_loop()
-                    return await loop.run_in_executor(None, input, prompt)
-                finally:
-                    _resume_esc_watcher()
+                        raw = await _pt_session.prompt_async("  > ")
+                    else:
+                        raw = await asyncio.get_event_loop().run_in_executor(None, input, "  > ")
+                    raw = (raw or "").strip().lower()[:1] or "y"
+                raw = raw or "n"
 
-            raw = (await _read("  > ")).strip().lower()
+                newp = ""
+                if raw == "p" and dest_key:
+                    if _HAS_PT and _pt_session is not None:
+                        newp = await _pt_session.prompt_async("  save to > ")
+                    else:
+                        newp = await asyncio.get_event_loop().run_in_executor(None, input, "  save to > ")
+                    newp = (newp or "").strip().strip('"').strip("'")
+            finally:
+                _resume_esc_watcher()
 
-            # ── p = redirect the destination path, then proceed ───────────────
-            if dest_key and raw in ("p", "path"):
-                newp = (await _read("  new path > ")).strip().strip('"').strip("'")
-                console.print()
-                live.start()
+            approved = raw in ("y", "a", "s", "p")
+            if raw == "p":
                 if not newp:
-                    console.print("  [dim]no path given — cancelled[/dim]\n")
-                    return False
-                orig = str(args.get(dest_key) or "")
-                # A directory target keeps the original filename.
-                if orig and (newp.endswith(("/", "\\")) or os.path.isdir(newp)):
-                    newp = os.path.join(newp, os.path.basename(orig.rstrip("/\\")))
-                args[dest_key] = newp
-                console.print(f"  [green]→ using path:[/green] {newp}\n")
-                return True
-
-            console.print()
-            live.start()
-
+                    approved = False
+                else:
+                    orig = str(args.get(dest_key) or "")
+                    # A directory target keeps the original filename.
+                    if orig and (newp.endswith(("/", "\\")) or os.path.isdir(newp)):
+                        newp = os.path.join(newp, os.path.basename(orig.rstrip("/\\")))
+                    args[dest_key] = newp
+                    short = f"{short.split('  ', 1)[0]}  {newp}"
             if raw == "a":
                 _allow_all[0] = True
-                return True
-            approved = raw in ("y", "yes", "")
+            if raw == "s":
+                _SESSION_ALLOWED.add(tool)
             # First approved download covers the rest of this request (incl. retries).
             if approved and tool == "download_file":
                 _allow_download[0] = True
+
+            note = {"a": "  (all this turn)", "s": "  (always, this session)"}.get(raw, "")
+            line = Text("  ")
+            if approved:
+                line.append("✓ ", style="bold green")
+            else:
+                line.append("✗ declined ", style="bold red")
+            line.append(_fit(short, max(console.width - 30, 30)), style="dim")
+            if note:
+                line.append(note, style="green")
+            console.print(line)
+            live.start()
             return approved
 
     return _confirm
@@ -825,7 +954,23 @@ def _make_confirm_fn(live: "Live") -> callable:
 
 def _print_notice(text: str) -> None:
     """Print a short, persistent note above the spinner (stays after it advances)."""
-    console.print(f"  [accent]▶[/accent] [dim]{text}[/dim]")
+    console.print(f"  [accent]▶[/accent] [dim]{_escape_markup(text)}[/dim]")
+
+
+def _make_notice_fn():
+    """Per-turn notice printer. The shell's "Ctrl+O to view" hint is said once
+    per turn — repeating it for every command buried the actual conversation."""
+    shown_shell_hint = [False]
+
+    def _notice(text: str) -> None:
+        if "Ctrl+O" in text and text.startswith("shell:"):
+            if shown_shell_hint[0]:
+                return
+            shown_shell_hint[0] = True
+            _print_notice("Ctrl+O shows running commands — watch output or answer their prompts")
+            return
+        _print_notice(text)
+    return _notice
 
 
 def _make_ask_fn(live: "Live") -> callable:
@@ -1185,6 +1330,21 @@ _HELP_TEXT = """
 """
 
 
+def _model_label(model, provider) -> str:
+    """'sonnet · claude_code', or 'default · codex' when a subscription backend
+    runs the CLI's own default model. Plain text: callers may pass it to Rich,
+    so it must never contain [brackets] (Rich would eat them as markup)."""
+    provider = provider or ""
+    try:
+        from anet.core import backends as _be
+        if _be.is_cli(provider) and not _be.get(provider).pick_model(model):
+            model = "default"
+    except Exception:
+        pass
+    model = model or "?"
+    return f"{model} · {provider}" if provider else str(model)
+
+
 def _cmd_agents(enabled_agents: list[dict], tool_map: dict) -> None:
     t = Table(show_header=True, header_style="bold cyan", box=None, padding=(0, 2))
     t.add_column("Agent",    style="bold")
@@ -1196,7 +1356,7 @@ def _cmd_agents(enabled_agents: list[dict], tool_map: dict) -> None:
         preview = ", ".join(a.get("task_types", [])[:3])
         if len(a.get("task_types", [])) > 3:
             preview += ", …"
-        t.add_row(a["name"], a.get("model", "?"), tools, preview)
+        t.add_row(a["name"], _model_label(a.get("model"), a.get("provider")), tools, preview)
     console.print()
     console.print(Panel(t, title="[bold]Loaded Agents[/bold]", border_style="assistant"))
     console.print()
@@ -1347,10 +1507,15 @@ def _fit(s: str, n: int = 100) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-async def _inline_select(title, options, current=None, subtitle=""):
+async def _inline_select(title, options, current=None, subtitle="", *,
+                         header_ansi=None, hotkeys=None, escape_value=None, footer=None):
     """Inline arrow-key/click list selector via a non-fullscreen prompt_toolkit app.
-    Returns the selected value, None if cancelled, or _SENTINEL if it can't run (so
-    the caller falls back)."""
+    Returns the selected value, None if cancelled (or `escape_value`), or _SENTINEL
+    if it can't run (so the caller falls back).
+
+    header_ansi: pre-rendered (Rich → ANSI) block shown above the options instead
+    of the plain title; it is erased with the menu when it closes.
+    hotkeys: {key: value} — pressing the key picks that value immediately."""
     if not _HAS_PT:
         return _SENTINEL
     try:
@@ -1362,6 +1527,7 @@ async def _inline_select(title, options, current=None, subtitle=""):
         from prompt_toolkit.layout.dimension import Dimension
         from prompt_toolkit.data_structures import Point
         from prompt_toolkit.mouse_events import MouseEventType
+        from prompt_toolkit.formatted_text import ANSI, to_formatted_text
     except Exception:
         return _SENTINEL
 
@@ -1370,45 +1536,83 @@ async def _inline_select(title, options, current=None, subtitle=""):
         if v == current:
             sel[0] = i
             break
-    header_lines = 2 + (1 if subtitle else 0)   # title (+subtitle) + blank line
+    # header_ansi may be a string or a function of the terminal width; the
+    # latter is re-rendered whenever the width changes, so a resize while the
+    # menu is open re-lays the card out instead of leaving wrapped copies.
+    _hdr_cache: dict = {}
+
+    def _width() -> int:
+        try:
+            from prompt_toolkit.application.current import get_app
+            return get_app().output.get_size().columns
+        except Exception:
+            return console.width
+
+    def _header():
+        if not header_ansi:
+            return None, 2 + (1 if subtitle else 0)   # title (+subtitle) + blank line
+        w = _width()
+        if w not in _hdr_cache:
+            raw = header_ansi(w) if callable(header_ansi) else header_ansi
+            raw = raw.rstrip("\n") + "\n\n"
+            _hdr_cache.clear()
+            _hdr_cache[w] = (list(to_formatted_text(ANSI(raw))), raw.count("\n"))
+        return _hdr_cache[w]
+
+    hotkeys = hotkeys or {}
+    key_of = {v: k for k, v in hotkeys.items()}
 
     def render():
-        frags = [("bold", f"  {_fit(title)}\n")]
-        if subtitle:
-            frags.append(("class:muted", f"  {_fit(subtitle)}\n"))
-        frags.append(("", "\n"))
+        header_frags, _n = _header()
+        if header_frags is not None:
+            frags = list(header_frags)
+        else:
+            frags = [("bold", f"  {_fit(title)}\n")]
+            if subtitle:
+                frags.append(("class:muted", f"  {_fit(subtitle)}\n"))
+            frags.append(("", "\n"))
         for i, (_v, label) in enumerate(options):
             def _click(mouse_event, i=i):
                 if mouse_event.event_type == MouseEventType.MOUSE_UP:
                     sel[0] = i
                     app.exit(result=options[i][0])
+            key = key_of.get(options[i][0])
+            tag = f"  [{key}]" if key else ""
             if i == sel[0]:
-                frags.append(("class:sel", f"  ▶ {_fit(label)}\n", _click))
+                frags.append(("class:sel", f"  ▶ {_fit(label)}", _click))
             else:
-                frags.append(("", f"    {_fit(label)}\n", _click))
+                frags.append(("", f"    {_fit(label)}", _click))
+            frags.append(("class:muted", f"{tag}\n", _click))
         frags.append(("", "\n"))
-        frags.append(("class:muted", "  Enter to confirm · Esc to cancel"))
+        frags.append(("class:muted", f"  {footer or 'Enter to confirm · Esc to cancel'}"))
         return frags
 
     control = FormattedTextControl(
         render, focusable=True, show_cursor=False,
-        get_cursor_position=lambda: Point(x=0, y=header_lines + sel[0]),
+        get_cursor_position=lambda: Point(x=0, y=_header()[1] + sel[0]),
     )
-    total = header_lines + len(options) + 2
-    window = Window(control, height=Dimension(min=1, preferred=total, max=16),
-                    always_hide_cursor=True)
+
+    def _height():
+        n = _header()[1] + len(options) + 2
+        return Dimension(min=1, preferred=n, max=max(16, n) if header_ansi else 16)
+    window = Window(control, height=_height, always_hide_cursor=True)
 
     kb = KeyBindings()
+    for _key, _val in hotkeys.items():
+        @kb.add(_key)
+        def _(e, _val=_val): e.app.exit(result=_val)
     @kb.add("up")
     def _(e): sel[0] = (sel[0] - 1) % len(options)
     @kb.add("down")
     def _(e): sel[0] = (sel[0] + 1) % len(options)
     @kb.add("enter")
     def _(e): e.app.exit(result=options[sel[0]][0])
-    @kb.add("escape")
+    @kb.add("escape", eager=True)
     @kb.add("c-c")
-    @kb.add("q")
-    def _(e): e.app.exit(result=None)
+    def _(e): e.app.exit(result=escape_value)
+    if "q" not in hotkeys:
+        @kb.add("q")
+        def _(e): e.app.exit(result=escape_value)
 
     try:
         from prompt_toolkit.styles import Style
@@ -1419,7 +1623,8 @@ async def _inline_select(title, options, current=None, subtitle=""):
         })
         app = Application(layout=Layout(window), key_bindings=kb, style=style,
                           full_screen=False, mouse_support=True, erase_when_done=True)
-        return await app.run_async()
+        with _reflow.track(app):
+            return await app.run_async()
     except Exception:
         # Any construction/run failure (e.g. no real console) → caller falls back.
         return _SENTINEL
@@ -1499,7 +1704,8 @@ async def _inline_multiselect(title, options, subtitle=""):
         })
         app = Application(layout=Layout(window), key_bindings=kb, style=style,
                           full_screen=False, mouse_support=True, erase_when_done=True)
-        return await app.run_async()
+        with _reflow.track(app):
+            return await app.run_async()
     except Exception:
         return _SENTINEL
 
@@ -1805,6 +2011,7 @@ async def _handle_slash(
 
     elif command == "/clear":
         os.system("cls" if os.name == "nt" else "clear")
+        _reflow.reset()
         _print_startup_summary(enabled_agents, tool_map)
 
     elif command == "/changepack":
@@ -2130,7 +2337,7 @@ async def _run_standalone_agent(agent_def: dict, user_message: str, tool_map: di
             o_tk = _output_var.set(_render_diff_panel)
             a_tk = _ask_var.set(_make_ask_fn(live))
             cancel_tk = _cancel_var.set(cancel_event)
-            n_tk = _notice_var.set(_print_notice)
+            n_tk = _notice_var.set(_make_notice_fn())
 
             # Ctrl+O shell view (and ESC-to-stop) during a smith run too — this is
             # exactly where a long install that prompts for input tends to happen.
@@ -2394,7 +2601,7 @@ async def _chat_turn(
             output_tk  = _output_var.set(_render_diff)
             ask_tk     = _ask_var.set(_make_ask_fn(live))
             cancel_tk  = _cancel_var.set(cancel_event)
-            notice_tk  = _notice_var.set(_print_notice)
+            notice_tk  = _notice_var.set(_make_notice_fn())
             try:
                 result, stopped = await _run_turn_with_esc(
                     engine, thread_id, store, effective_input, cancel_event, live
@@ -2765,6 +2972,12 @@ def _setup_anet_home(interactive: bool = True) -> None:
         seeded = ensure_workspace()
         if seeded:
             console.print(f"  [dim]pack ready in {_anet_paths.workspace_root()} — seeded: {', '.join(seeded)}[/dim]")
+            # Something may have read the config before the pack existed (on a
+            # first run, agents_config does at import) and cached an empty dict
+            # — which made a brand-new install fall back to the hard-coded API
+            # defaults instead of the pack's models. Re-read it now.
+            from anet.core.config_loader import reset_cache
+            reset_cache()
     except Exception as exc:
         print(f"[setup] workspace seeding failed: {exc}", file=sys.stderr)
 
@@ -2867,6 +3080,18 @@ async def main() -> None:
                     for _k in ("model", "provider", "max_steps"):
                         if _k in _patch:
                             agent[_k] = _patch[_k]
+            except Exception:
+                pass
+            # An agent with no model/provider of its own runs on the manager's
+            # (as documented). Without this it fell through to agent_runner's
+            # openrouter default — a paid API on a subscription-only setup.
+            try:
+                _mgr = _manager_config() or {}
+                for agent in merged_builtins:
+                    if not agent.get("provider") and _mgr.get("provider"):
+                        agent["provider"] = _mgr["provider"]
+                        if not agent.get("model"):
+                            agent["model"] = _mgr.get("model")
             except Exception:
                 pass
             for agent in merged_builtins:
@@ -2977,6 +3202,7 @@ async def main() -> None:
 
         # Mutable box so the hot-reload path always references the current Engine.
         engine_box = [engine]
+        _resize_task = asyncio.create_task(_reflow.watch())
         try:
             async def _loop_with_hotreload() -> None:
                 nonlocal mtime
@@ -3023,12 +3249,19 @@ async def main() -> None:
                 except (Exception, KeyboardInterrupt, asyncio.CancelledError):
                     pass
         finally:
+            _resize_task.cancel()
             # Tear down MCP subprocesses cleanly BEFORE the loop closes, so their
             # stdio pipes don't get GC'd post-close (proactor errors on Windows).
             try:
                 from anet.core import mcp_loader
                 await mcp_loader.disconnect_all()
             except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+                pass
+            # Stop the shared Codex app-server, if one was started.
+            try:
+                from anet.core import backends as _be
+                _be.shutdown()
+            except Exception:
                 pass
 
 

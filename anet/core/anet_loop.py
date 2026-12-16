@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import os
 
-from anet.core import orchestrator
+from anet.core import deferred_tools, orchestrator
 from anet.core.engine_base import BaseEngine, EngineResult
 from anet.core.context import on_status as _status_var
 
@@ -156,11 +156,23 @@ def _build_agent(tools: dict) -> dict:
 
     agent_tools = [t for t in resolved if t in tools]
 
+    # Deferred tools: rarely-used schemas sit behind one `use_tool` entry
+    # instead of riding on every request (see deferred_tools.py).
+    settings = _loop_settings()
+    deferred: list[str] = []
+    if settings.get("defer_tools", True) is not False:
+        core = settings.get("core_tools")
+        agent_tools, deferred = deferred_tools.split(
+            agent_tools, core if isinstance(core, list) else None)
+        if deferred:
+            agent_tools.append(deferred_tools.PROXY)
+
     cfg = _loop_config()
     return {
         "name": "anet",
         "system_prompt": system,
         "tools": agent_tools,
+        "deferred_tools": deferred,
         "model": cfg["model"],
         "provider": cfg["provider"],
         "max_steps": cfg["max_steps"],
@@ -202,8 +214,10 @@ class AnetLoop(BaseEngine):
             history.extend(convo[keep_from:-1])
 
             agent = _build_agent(self._tools)
+            tool_map = (deferred_tools.with_proxy(self._tools, agent["deferred_tools"])
+                        if agent["deferred_tools"] else self._tools)
             on_status("anet: thinking...")
-            result = await orchestrator.run(agent, self._tools, user_input, history, on_status)
+            result = await orchestrator.run(agent, tool_map, user_input, history, on_status)
             reply = (result or {}).get("text", "") or "Done."
             trajectory = (result or {}).get("trajectory") or []
         except Exception as exc:

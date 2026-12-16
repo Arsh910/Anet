@@ -51,6 +51,14 @@ def stage_model(stage: str) -> tuple[str, str]:
         cfg = {}
     stage_cfg = ((cfg.get("orchestration") or {}).get(stage) or {})
     fallback = _CHEAP_STAGE_DEFAULTS.get(stage)
+    mgr_provider = (cfg.get("manager") or {}).get("provider")
+    if fallback is not None and not stage_cfg:
+        # Manager on a subscription backend → cheap stages run on that same
+        # subscription's cheap tier, never on a paid API the user may not have.
+        from anet.core import backends as _be
+        if _be.is_cli(mgr_provider):
+            cheap = _be.get(mgr_provider).cheap_model()
+            fallback = (cheap or (cfg.get("manager") or {}).get("model") or "", mgr_provider)
     if fallback is None:
         mgr = (cfg.get("manager") or {})
         fallback = (mgr.get("model") or _DEFAULT_MODEL,
@@ -92,6 +100,11 @@ async def stage_call(
     temperature: float = 0.0,
 ) -> str:
     """Run a chat completion for the stage and return the text content."""
+    s_model, s_provider = stage_model(stage)
+    from anet.core import backends as _be
+    if _be.is_cli(s_provider):
+        return (await _be.stage_complete(stage, s_provider, s_model, messages,
+                                         max_tokens=max_tokens)).strip()
     client, model = build_stage_client(stage)
     messages = _cache_system_if_supported(stage, messages)
     resp = await client.chat.completions.create(
@@ -114,6 +127,18 @@ async def stage_call_stream(
     arrives, and the full text is returned. Captures token usage from the terminal
     chunk (falls back to a plain stream on providers that reject stream_options)."""
     from anet.core import tokens as _tok
+    s_model, s_provider = stage_model(stage)
+    from anet.core import backends as _be
+    if _be.is_cli(s_provider):
+        # The CLI returns the answer whole: deliver it as one delta.
+        text = (await _be.stage_complete(stage, s_provider, s_model, messages,
+                                         max_tokens=max_tokens)).strip()
+        if text:
+            try:
+                on_token(text)
+            except Exception:
+                pass
+        return text
     client, model = build_stage_client(stage)
     messages = _cache_system_if_supported(stage, messages)
     base = dict(model=model, messages=messages, max_tokens=max_tokens,

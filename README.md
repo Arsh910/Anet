@@ -14,16 +14,16 @@
 
 **A local, multi-agent AI assistant that routes each request to the right specialist — on the model and provider _you_ choose.** Out of the box it researches the web, writes and runs code, manages files, and automates your Windows desktop — planned and coordinated automatically, with a confirmation gate before anything touches your shell or files. Anything beyond that (browsers, messaging, your own APIs) you add as tools, agents, and MCP servers — and bundle into shareable **packs**.
 
-Use any model, per agent. Claude for code, Gemini for research, GPT for planning, a free model for the rest — set it in one YAML file via [OpenRouter](https://openrouter.ai), Google, OpenAI, Anthropic, or Vertex AI. No framework lock-in, no LangChain.
+**Runs on the subscription you already pay for.** Out of the box ANet uses your **Claude Pro/Max** plan through Claude Code — no API key, no extra credits. A **ChatGPT** plan works too, through Codex. Prefer API models? Use any model, per agent — Claude for code, Gemini for research, GPT for planning — via [OpenRouter](https://openrouter.ai), Google, OpenAI, Anthropic, or Vertex AI, set in one YAML file. No framework lock-in, no LangChain.
 
 <table>
 <tr><td><b>Multi-agent, multi-model</b></td><td>Four built-in agents (research, code, computer, checker) plus your own. Each picks its own model + provider in <code>anet.config.yaml</code>. The manager plans a DAG and runs independent steps in parallel.</td></tr>
 <tr><td><b>Task-adaptive orchestration <em>(AdaptOrch)</em></b></td><td>ANet's default orchestration engine decomposes each request into a subtask dependency graph, measures its shape (parallelism ω, depth δ, coupling γ), and routes it to the right topology — <b>parallel</b>, <b>sequential</b>, <b>hierarchical</b>, or <b>hybrid</b> — runs it, then synthesizes the outputs with the operator that fits the join: <b>compose</b> (distinct parts), <b>aggregate</b> (research findings), <b>vote</b>, <b>rank</b>, or <b>resolve</b> (contradiction → arbiter + re-route). The thinking panel shows each phase live and streams the answer; the footer shows tokens used. Based on the <a href="references/AdaptOrch%20Task-Adaptive%20Multi%20Agent%20Orchestration.pdf">AdaptOrch</a> framework.</td></tr>
-<tr><td><b>One loop, orchestration on demand <em>(AdaptOrch · QweenBee)</em></b></td><td>A turn starts in <b>anet's main agent loop</b>: one generalist agent with a curated toolset that answers directly and skips decomposition entirely — no planning tax on "what's the news?".<br>Orchestration is something the loop <em>calls</em>, not something it runs inside. When the agent judges a problem genuinely has several interdependent parts, <code>orchestrate_tool</code> hands it to a full engine; <code>spawn_tool</code> covers the smaller case of one specialist. Both are opt-in per turn and share a depth guard, so a delegated agent can't recurse back into orchestration.<br><b>AdaptOrch</b> decomposes into a DAG, routes each part by topology, and synthesises. <b>QweenBee</b> instead has an LLM planner generate a <b>temporal communication graph</b> per task — who messages whom, in which round — executed by a temporal executor, with a skill bank distilling Preserve/Modify/Avoid rules from prior runs and a bench (<code>python -m anet.QweenBee.bench</code>) that A/B-tests it against AdaptOrch.<br>Prefer every turn decomposed up front? Set <code>orchestration.engine</code> to <code>adaptorch</code> or <code>qweenbee</code> via <b><code>/settings</code></b>.</td></tr>
+<tr><td><b>One loop, orchestration on demand <em>(AdaptOrch · QweenBee)</em></b></td><td>A turn starts in <b>anet's main agent loop</b>: one generalist agent with a curated toolset that answers directly and skips decomposition entirely — no planning tax on "what's the news?".<br>Orchestration is something the loop <em>calls</em>, not something it runs inside. When the agent judges a problem genuinely has several interdependent parts, <code>orchestrate_tool</code> hands it to a full engine; <code>spawn_tool</code> covers the smaller case of one specialist. Both are opt-in per turn and share a depth guard, so a delegated agent can't recurse back into orchestration.<br><b>AdaptOrch</b> decomposes into a DAG, routes each part by topology, and synthesises. <b>QweenBee</b> instead has an LLM planner generate a <b>temporal communication graph</b> per task — who messages whom, in which round — executed by a temporal executor, with a skill bank distilling Preserve/Modify/Avoid rules from prior runs and a bench (<code>python -m anet.QweenBee.bench --suite efficiency --engine all --backend claude_code:haiku</code>) that grades all three engines on correctness and measures tokens per passed task, model calls, cache share, orchestration overhead and handover context.<br>Prefer every turn decomposed up front? Set <code>orchestration.engine</code> to <code>adaptorch</code> or <code>qweenbee</code> via <b><code>/settings</code></b>.</td></tr>
 <tr><td><b>Builds its own integrations</b></td><td>The <b>ToolSmith</b> (<code>/newtool</code>), <b>MCPSmith</b> (<code>/addmcp</code>), and <b>AgentSmith</b> (<code>/newagent</code>) scaffold a new tool, MCP server, or agent from your code/description, validate it, then wire it into the agents you pick — editing only <code>exanet.config.yaml</code>, never the core.</td></tr>
 <tr><td><b>Shareable packs</b></td><td>Your whole setup — tools, agents, skills, MCP wiring, persona, <b>and its color theme</b> — is one folder. <b>PackSmith</b> (<code>/packsmith share</code>) bundles it into a zip (secrets stripped, README written); anyone runs <code>/packsmith add</code> + <code>/changepack</code> to get your exact setup. Switch between packs anytime.</td></tr>
 <tr><td><b>Themed, per pack</b></td><td>Pick a color theme with <code>/theme</code> (cyan · emerald · amber · violet · crimson · matrix · mono). The theme is stored <em>in the pack</em>, so different packs wear different colors — you can tell which workspace you're in at a glance, and the theme ships when you share the pack.</td></tr>
-<tr><td><b>Safe by default</b></td><td>Every shell command, file edit, and destructive file op pauses for explicit <code>y/n/a</code> approval. Per-agent step caps and cycle detection stop runaways.</td></tr>
+<tr><td><b>Safe by default</b></td><td>Every shell command, file edit, and destructive file op pauses on a permission card showing exactly what will run — answer with one key: <code>y</code> yes · <code>a</code> yes for this turn · <code>s</code> always for this session · <code>n</code> no. Per-agent step caps and cycle detection stop runaways.</td></tr>
 <tr><td><b>Remembers you</b></td><td>Long-term memory via <b>RecMem</b> — a native 3-tier recurrence memory (subconscious → episodic → semantic) on a local Chroma vector store with on-device embeddings (fastembed). Raw interactions are buffered cheaply; your LLM is invoked to consolidate durable facts <em>only when an interaction recurs</em>, so most turns cost zero memory tokens (based on the <a href="references/RecMem%20Recurrence-based%20Memory%20Consolidation%20for%20Efficient%20and%20Effective%20Long-Running%20LLM%20Agents.pdf">RecMem</a> paper). No server, no hosted service. <a href="https://github.com/mem0ai/mem0">mem0</a> remains available via <code>memory.backend: mem0</code>. See <code>/profile</code>.</td></tr>
 <tr><td><b>Learns from experience</b></td><td>After a complex, self-corrected task it writes a reusable <b>skill</b>; relevant skills are injected into future tasks, and a Curator improves them over time.</td></tr>
 <tr><td><b>Trims its own context <em>(AgentDiet)</em></b></td><td>Every tool result an agent collects is resent to the model on <em>every</em> later step — so one big file read early in a long task gets billed dozens of times. When enabled, a cheap model rewrites each step once the agent has moved past it, replacing stale output with a short note (<code>[… 2,890 more lines omitted …]</code>) while keeping what still matters. Measured here at <b>47% fewer input tokens</b> on a long tool-loop task, in line with the <a href="references/Reducing%20Cost%20of%20LLM%20Agents%20with%20Trajectory%20Reduction-with-annotations.pdf">paper's</a> 40–60%. Works in <em>all three</em> engines. Off by default — turn it on with a <code>diet:</code> block in <code>anet.config.yaml</code>.</td></tr>
@@ -33,25 +33,113 @@ Use any model, per agent. Claude for code, Gemini for research, GPT for planning
 
 ---
 
-## Install
+## Setup
 
-> **One API key is all you need to start.** Free models are on OpenRouter, and web search uses DuckDuckGo — no paid search key.
+ANet runs on your **Claude subscription** by default — no API key. Setup takes about five minutes.
 
-**Recommended — global `anet` command via [pipx](https://pipx.pypa.io):**
+### 1. What you need
+
+- **Python 3.11+** — check with `python --version`
+- **Node.js 18+** — needed to install Claude Code; check with `node --version` ([download](https://nodejs.org))
+- **A Claude Pro or Max subscription** — or a ChatGPT plan, to use Codex instead (see [step 5](#5-optional-use-codex-chatgpt-plan-instead-or-as-well))
+
+### 2. Install Claude Code and log in
 
 ```bash
-pipx install https://github.com/Arsh910/Anet/releases/latest/download/anet-0.0.2-py3-none-any.whl
+npm install -g @anthropic-ai/claude-code
+claude
 ```
 
-<sub>(or install straight from a tag without a release upload: `pipx install git+https://github.com/Arsh910/Anet.git@v0.0.2` — `pip install …` works too if you prefer.)</sub>
+Inside Claude Code, type `/login`, sign in with your Claude account in the browser, then quit with `/exit`. Check it worked:
+
+```bash
+claude auth status        # should show "loggedIn": true
+```
+
+ANet only borrows the model: Claude Code's own tools and prompt are switched off, and every action still runs inside ANet behind its permission prompt.
+
+### 3. Install ANet
+
+**Recommended — a global `anet` command via [pipx](https://pipx.pypa.io):**
+
+```bash
+python -m pip install --user pipx
+python -m pipx ensurepath          # then open a new terminal
+pipx install https://github.com/Arsh910/Anet/releases/latest/download/anet-0.0.3-py3-none-any.whl
+```
+
+<sub>Or install from a tag: `pipx install git+https://github.com/Arsh910/Anet.git@v0.0.3`. Plain `pip install …` works too.</sub>
+
+### 4. Start it
 
 ```bash
 anet
 ```
 
-On first run ANet creates your workspace at `~/.anet/` (config + a starter pack + a `.env`) and starts chatting. To add your API key, just run **`/keys`** in the prompt — it opens `~/.anet/.env` in your editor; fill in the provider you use (e.g. `OPENROUTER_API_KEY`) and save. (You can also set the keys as normal environment variables.)
+On first run ANet creates your workspace at `~/.anet/` (config, a starter pack, a `.env`) and starts chatting. The startup line should read:
 
-**Node.js** is optional — only needed if you add MCP servers later. Telegram, Vertex AI, and extra providers are all opt-in.
+```text
+Manager: sonnet · claude_code — plans and coordinates all requests
+```
+
+Sonnet does the main work; background housekeeping (planning, summaries, memory) uses Haiku on the same plan. If Claude Code isn't installed or logged in, ANet tells you at startup and how to fix it.
+
+To pick other Claude models, run **`/settings`** → models, or edit `~/.anet/anet_pack/anet.config.yaml`:
+
+```yaml
+manager: { provider: claude_code, model: sonnet }    # sonnet · opus · haiku
+agents:
+  code_agent: { provider: claude_code, model: opus }  # a stronger model just for code
+```
+
+### 5. Optional: use Codex (ChatGPT plan) instead, or as well
+
+```bash
+npm install -g @openai/codex
+codex login
+```
+
+Then in `anet.config.yaml`:
+
+```yaml
+manager: { provider: codex }              # everything on Codex (omit model = Codex's default)
+# — or mix them, per agent —
+agents:
+  research_agent: { provider: codex }
+```
+
+### 6. Optional: API keys
+
+API providers (OpenRouter, Google, OpenAI, Anthropic, Vertex AI) work alongside or instead of subscriptions. Run **`/keys`** in the prompt — it opens `~/.anet/.env` in your editor — add the key (e.g. `OPENROUTER_API_KEY`), then set that provider for the manager or an agent. See [Configuration](#configuration).
+
+To make sure nothing ever bills an API key by accident, add `allow_paid_api_fallback: false` to `anet.config.yaml` — any API-provider call then fails loudly instead.
+
+**Node.js** is also what MCP servers run on. Telegram, Vertex AI and extra providers are all opt-in.
+
+### Upgrading from 0.0.2
+
+```bash
+pipx install --force https://github.com/Arsh910/Anet/releases/latest/download/anet-0.0.3-py3-none-any.whl
+```
+
+Your workspace is never overwritten on upgrade, so an existing `~/.anet/anet_pack/anet.config.yaml` keeps its old models. To switch it to your Claude subscription, do steps 1–2 above and set:
+
+```yaml
+manager: { provider: claude_code, model: sonnet }
+```
+
+Remove the `model:`/`provider:` lines from agents you want to follow the manager.
+
+### Troubleshooting
+
+| You see | Fix |
+|---|---|
+| `'claude' is not installed or not on PATH` | Run step 2. If it's installed, open a new terminal so npm's global folder is on PATH, or set `backends: { claude_code: { command: "C:/path/to/claude.cmd" } }`. |
+| `claude_code: not logged in` | Run `claude`, then `/login`. |
+| `… is not set — needed for …` | That agent is still on an API provider. Point it at `claude_code`, or add the key with `/keys`. |
+| Replies stop with a usage-limit message | Your subscription's usage limit was reached; it resets on the plan's schedule. Switch some agents to `codex` or `haiku` to spread the load. |
+
+> **Note:** using a Claude or ChatGPT subscription through ANet is subject to Anthropic's and OpenAI's terms for those plans. Check that your use fits them.
 
 ---
 
@@ -84,11 +172,11 @@ python main.py            # same CLI; uses the repo's anet_pack/ as the live wor
 A banner and a **compact status line** — not a wall of text:
 
 ```text
-Manager: nex-agi/nex-n2-pro:free — plans and coordinates all requests
+Manager: sonnet · claude_code — plans and coordinates all requests
 
-  Agents   5/5 loaded       /agents to view
-  Tools    22/22 ready      /tools to view
-  MCP      2/2 connected    /mcps to view
+  Agents   4/4 loaded       /agents to view
+  Tools    23/23 ready      /tools to view
+  MCP      0/0 connected    /mcps to view
 ```
 
 Then just talk to it:
@@ -144,7 +232,7 @@ These four agents and ~21 built-in tools (files & code, web, desktop, coordinati
 
 Agents are **tool-complete by domain**: each owns every tool it needs to finish its work end-to-end, and every agent shares a common baseline (`grep`, `glob`, `web_fetch`, `memory`, `todo`, `ask_user`, `spawn`). Agents declare capability **toolsets** (e.g. `filesystem`, `shell`, `web`) rather than hand-listing tools — see [`toolsets.py`](anet/AnetTools/toolsets.py).
 
-Everything else is per-**pack**: your own tools/agents and any MCP servers you wire in (no core changes). The default pack ships small examples (a `wordcount` tool, a Telegram agent, a playwright MCP config) to learn from — see [Packs](#-packs--share-your-whole-setup).
+Everything else is per-**pack**: your own tools/agents and any MCP servers you wire in (no core changes). The default pack ships small examples (a `wordcount` tool, a Telegram agent, a playwright MCP config — not attached until you add it to an agent's `mcp:` list) to learn from — see [Packs](#-packs--share-your-whole-setup).
 
 Each agent defaults to a model set in `anet.config.yaml` unless overridden per agent.
 
@@ -152,26 +240,62 @@ Each agent defaults to a model set in `anet.config.yaml` unless overridden per a
 
 ## Configuration
 
-Set the manager model and per-agent overrides in `anet.config.yaml`:
+Set the manager model and per-agent overrides in `anet.config.yaml` (or with `/settings`). Agents without their own entry use the manager's:
 
 ```yaml
 manager:
-  model: anthropic/claude-sonnet-4.6
-  provider: openrouter
+  provider: claude_code       # your Claude subscription (the default)
+  model: sonnet
 
 agents:
   code_agent:
-    model: claude-opus-4-7
-    provider: anthropic
+    provider: claude_code
+    model: opus
     max_steps: 80
     mcp: [my_mcp_server]      # any MCP server you've added to the pack
   research_agent:
+    provider: codex           # your ChatGPT plan
+  checker_agent:
     model: google/gemini-2.5-flash
-    provider: openrouter
+    provider: openrouter      # an API model (needs OPENROUTER_API_KEY)
 ```
+
+### How the subscription backends work
+
+The default pack runs everything on Claude Code (`manager: { provider:
+claude_code, model: sonnet }`). To use Codex instead, or mix the two, install the
+CLI and log in once (`claude` → `/login`, `codex login`), then name it as the
+provider:
+
+```yaml
+manager:  { provider: codex }                          # omit model = the CLI's default
+agents:
+  code_agent:     { provider: claude_code, model: sonnet }
+  research_agent: { provider: codex }
+allow_paid_api_fallback: false    # any leftover paid-API call fails loudly instead
+```
+
+ANet stays the front door and does everything it normally does: engines,
+memory, skills and the confirm gate. The CLI only supplies the model:
+
+- **Claude Code:** runs `claude -p` with its built-in tools and system prompt
+  switched off. ANet's tools are served to it in-process over the CLI's control
+  protocol.
+- **Codex:** runs one `codex app-server` with no shell or file access. ANet's
+  tools are registered as dynamic tools.
+
+Either way, every tool call runs inside ANet behind the permission prompt.
+`ANTHROPIC_API_KEY` is removed from Claude Code's environment, so it bills your
+subscription, not the key.
+
+Measured fixed overhead per call: Claude Code about 0.7k input tokens (about 52k
+with its default setup). Codex about 8.2k, mostly served from cache after the
+first call. Subscription usage limits still apply.
 
 | Provider key | Auth | Notes |
 |---|---|---|
+| `claude_code` | Claude Code login | Claude models on your Claude subscription |
+| `codex` | `codex login` (ChatGPT) | OpenAI models on your ChatGPT subscription |
 | `openrouter` | `OPENROUTER_API_KEY` | 300+ models, free tier |
 | `google` | `GOOGLE_API_KEY` | Gemini direct |
 | `openai` | `OPENAI_API_KEY` | GPT models |
@@ -200,7 +324,8 @@ context:
 # Trim stale tool output from long tool-loops (all engines). Off by default.
 diet:
   enabled: true
-  model: openai/gpt-5.4-mini   # use a CHEAP model; defaults to the `diet` stage
+  model: haiku                 # use a CHEAP model; defaults to the `diet` stage
+  provider: claude_code
 ```
 
 **anet** is the main agent loop and the default: one agent that answers directly and reaches for an orchestration engine only when it decides a problem needs one. Set `engine` to **adaptorch** or **qweenbee** instead if you want every turn decomposed up front.

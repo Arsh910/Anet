@@ -270,6 +270,59 @@ def test_summarize_computes_means():
     assert summary["qweenbee"]["fallback_rate"] == 0.5
 
 
+# ── 6. Efficiency suite: checks + metrics ────────────────────────────────────
+
+def test_efficiency_suite_loads_and_every_task_is_checked():
+    tasks = bench.load_suite("efficiency")
+    assert len(tasks) >= 8
+    assert all(t.get("checks") for t in tasks)
+
+
+def test_checks_grade_correct_and_wrong_answers():
+    import tempfile
+    from anet.QweenBee import bench_checks
+    task = {"id": "x", "prompt": "write {work}/a.txt", "setup": {"in.csv": "1"},
+            "checks": [{"type": "reply_regex", "pattern": "\\b42\\b"},
+                       {"type": "file_regex", "path": "a.txt", "pattern": "^ok$"},
+                       {"type": "python", "code": "import pathlib; assert pathlib.Path('in.csv').read_text()=='1'"}]}
+    work = Path(tempfile.mkdtemp())
+    prompt = bench_checks.prepare(task, work)
+    assert work.as_posix() in prompt and (work / "in.csv").exists()
+    passed, notes = bench_checks.evaluate(task, "the answer is 42", work)
+    assert passed is False and any("a.txt" in n for n in notes)
+    (work / "a.txt").write_text("ok\n")
+    assert bench_checks.evaluate(task, "the answer is 42", work) == (True, [])
+    assert bench_checks.evaluate(task, "the answer is 420", work)[0] is False
+    assert bench_checks.evaluate({"id": "y", "prompt": ""}, "x", work) == (None, [])
+
+
+def test_summary_reports_pass_rate_overhead_and_tokens_per_pass():
+    rows = [
+        {"engine": "anet", "task_id": "a", "ok": True, "passed": True, "seconds": 1, "tokens": 100,
+         "input_tokens": 90, "cache_read": 45, "calls": 2, "overhead_tokens": 0, "handover_chars": 0},
+        {"engine": "anet", "task_id": "b", "ok": True, "passed": False, "seconds": 3, "tokens": 300,
+         "input_tokens": 290, "cache_read": 0, "calls": 4, "overhead_tokens": 0, "handover_chars": 0},
+        {"engine": "adaptorch", "task_id": "a", "ok": True, "passed": True, "seconds": 2, "tokens": 400,
+         "input_tokens": 380, "cache_read": 0, "calls": 5, "overhead_tokens": 100, "handover_chars": 900},
+    ]
+    s = bench.summarize(rows)
+    assert s["anet"]["passed"] == 1 and s["anet"]["checked"] == 2 and s["anet"]["pass_rate"] == 0.5
+    assert s["anet"]["tokens_per_pass"] == 400.0          # 400 total / 1 pass
+    assert s["anet"]["cache_read_share"] == round(45 / 380, 3)
+    assert s["adaptorch"]["overhead_ratio"] == 0.25
+    assert s["adaptorch"]["mean_handover_chars"] == 900
+
+
+def test_handover_is_counted_when_subtask_prompts_are_composed():
+    from anet.core import tokens
+    from anet.core.AdaptOrch.executors import compose
+    u = tokens.begin()
+    compose("do the thing", global_context="HISTORY" * 10, forward_context="PRIOR")
+    compose("solo")
+    assert u.subtasks == 2
+    assert u.handover_chars >= 70 + 5
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):

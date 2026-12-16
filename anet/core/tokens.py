@@ -28,6 +28,11 @@ class TokenUsage:
     cache_creation: int = 0   # input tokens written to the cache (slight premium)
     calls: int = 0
     by_stage: dict[str, int] = field(default_factory=dict)
+    # Orchestration handover: context pasted into sub-agent prompts beyond the
+    # subtask's own description (shared history + predecessor outputs). Chars,
+    # not tokens — it is measured where the prompt is assembled, before any call.
+    handover_chars: int = 0
+    subtasks: int = 0
 
     @property
     def total(self) -> int:
@@ -57,6 +62,15 @@ def begin() -> TokenUsage:
 
 def current() -> TokenUsage | None:
     return _usage_var.get()
+
+
+def note_handover(extra_chars: int) -> None:
+    """Record one sub-agent prompt and how much handed-over context it carried."""
+    u = _usage_var.get()
+    if u is None:
+        return
+    u.subtasks += 1
+    u.handover_chars += max(0, int(extra_chars))
 
 
 def record(resp, stage: str | None = None) -> None:

@@ -44,8 +44,12 @@ def _manager_client() -> tuple[AsyncOpenAI, str]:
         from anet.core.agent_runner import build_vertex_client
         return build_vertex_client(), model
 
-    from anet.core.agent_runner import _PROVIDERS, _DEFAULT_PROVIDER
+    from anet.core.agent_runner import _PROVIDERS, _DEFAULT_PROVIDER, is_cli_provider, _guard_paid
+    if is_cli_provider(provider):
+        from anet.core.backends.shim import CliChatClient
+        return CliChatClient(provider), model  # type: ignore[return-value]
     cfg = _PROVIDERS.get(provider) or _PROVIDERS[_DEFAULT_PROVIDER]
+    _guard_paid(provider if provider in _PROVIDERS else _DEFAULT_PROVIDER, "manager")
     env_key = cfg.get("env_key") or ""
     api_key = os.getenv(env_key) if env_key else None
     if env_key and not api_key:

@@ -58,8 +58,10 @@ def test_build_agent_default_toolset_is_curated_not_everything():
     assert "open_app" not in agent["tools"]
     assert "playwright_click" not in agent["tools"]
     assert "file_tool" in agent["tools"] and "shell_tool" in agent["tools"]
-    assert "web_search" in agent["tools"] and "lsp_tool" in agent["tools"]
-    assert "grep_tool" in agent["tools"]   # COMMON baseline
+    assert "web_search" in agent["tools"] and "grep_tool" in agent["tools"]
+    # Rarely-used tools stay available, deferred behind use_tool.
+    assert "lsp_tool" in agent["deferred_tools"] and "use_tool" in agent["tools"]
+    assert "lsp_tool" not in agent["tools"]
 
 
 def test_build_agent_filters_to_actually_loaded_tools():

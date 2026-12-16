@@ -58,7 +58,45 @@ _BUILTIN_PROVIDERS: dict[str, dict] = {
         "base_url": "https://api.openai.com/v1",
         "env_key":  "OPENAI_API_KEY",
     },
+    # Subscription backends — no endpoint, no key: calls go through the user's
+    # logged-in CLI (see anet/core/backends). Listed here so every existing
+    # `provider in _PROVIDERS` check accepts them.
+    "claude_code": {"base_url": "", "env_key": "", "cli": True},
+    "codex":       {"base_url": "", "env_key": "", "cli": True},
 }
+
+
+def is_cli_provider(provider: str | None) -> bool:
+    """True when the provider is a subscription CLI backend (claude_code / codex)."""
+    from anet.core import backends
+    return backends.is_cli(provider)
+
+
+def paid_api_allowed() -> bool:
+    """`allow_paid_api_fallback` from anet.config.yaml (default true).
+
+    Set it false on a subscription-only setup: any model call that would reach a
+    billed API endpoint then fails loudly, naming what made it, instead of
+    quietly trying (and failing, or billing) a key."""
+    try:
+        from anet.core.config_loader import load
+        return bool((load() or {}).get("allow_paid_api_fallback", True))
+    except Exception:
+        return True
+
+
+def _guard_paid(provider: str, what: str = "") -> None:
+    if paid_api_allowed():
+        return
+    cfg = _PROVIDERS.get(provider) if provider in _PROVIDERS else None
+    # A custom provider with no env_key is a local server (ollama, LM Studio) — free.
+    if cfg is not None and provider not in _BUILTIN_PROVIDERS and not cfg.get("env_key"):
+        return
+    raise RuntimeError(
+        f"Blocked a call to paid API provider '{provider}'{f' ({what})' if what else ''}: "
+        f"allow_paid_api_fallback is false. Point this model at a subscription backend "
+        f"(provider: claude_code or codex) in anet.config.yaml, or allow paid APIs."
+    )
 
 
 def _config_providers() -> dict[str, dict]:
@@ -156,6 +194,7 @@ def build_vertex_client() -> AsyncOpenAI:
     """AsyncOpenAI client targeting Vertex AI's unified OpenAI-compatible endpoint.
     Supports both Gemini (google/...) and Claude (anthropic/...) model names.
     """
+    _guard_paid("vertex", "Vertex AI client")
     project_id = os.getenv("VERTEX_PROJECT_ID")
     location   = os.getenv("VERTEX_LOCATION", "us-central1")
     if not project_id:
@@ -172,6 +211,11 @@ def build_vertex_client() -> AsyncOpenAI:
 
 
 def _build_openai_client(provider: str) -> AsyncOpenAI:
+    if is_cli_provider(provider):
+        # Text-only calls on a subscription: an AsyncOpenAI lookalike.
+        from anet.core.backends.shim import CliChatClient
+        return CliChatClient(provider)  # type: ignore[return-value]
+    _guard_paid(provider)
     cfg     = _PROVIDERS[provider]
     env_key = cfg.get("env_key") or ""
     api_key = os.getenv(env_key) if env_key else None
@@ -539,6 +583,7 @@ async def _run_anthropic(
             "Run: pip install anthropic"
         )
 
+    _guard_paid("anthropic", agent.get("name", ""))
     api_key = os.getenv("ANTHROPIC_API_KEY")
     if not api_key:
         raise RuntimeError("ANTHROPIC_API_KEY is not set")
@@ -641,6 +686,20 @@ async def run(
                 f"tool '{tool_name}' which is not in the tool map — skipping.",
                 file=sys.stderr,
             )
+
+    # Subscription backend. Tool-using loops never get here (orchestrator.run
+    # hands them to cli_loop); this is the tools-disabled path, e.g. the
+    # final-answer salvage call.
+    if is_cli_provider(provider):
+        if tool_schemas:
+            raise RuntimeError(
+                f"agent '{agent.get('name')}': CLI backend '{provider}' cannot take a "
+                f"single tool step — tool loops must run through orchestrator.run"
+            )
+        from anet.core import backends
+        text = await backends.get(provider).complete(
+            messages, model=agent.get("model"), stage=agent.get("name"))
+        return ChatCompletionMessage(role="assistant", content=text)
 
     # Anthropic direct API (non-OpenAI-compatible). "claude" kept as a legacy alias.
     if provider in ("anthropic", "claude"):

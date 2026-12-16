@@ -121,6 +121,11 @@ async def run(params: dict) -> dict:
     message = task
     if context:
         message = f"{task}\n\nContext from parent agent:\n{context}"
+    try:   # efficiency accounting: the context handed to the sub-agent
+        from anet.core import tokens as _tok
+        _tok.note_handover(len(message) - len(task))
+    except Exception:
+        pass
 
     # Read-only delegation: the sub-agent doesn't just get TOLD not to write, it
     # is handed a tool_map it cannot write with. The prompt line is there so it

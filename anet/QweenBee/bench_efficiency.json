@@ -1,0 +1,43 @@
+[
+  {"id": "e01", "request_class": "trivial",
+   "prompt": "What is the capital of Australia? Answer in one word.",
+   "checks": [{"type": "reply_regex", "pattern": "canberra"}]},
+
+  {"id": "e02", "request_class": "reasoning",
+   "prompt": "Three friends split a restaurant bill of $127.50 plus an 18% tip. Alice pays twice what Bob pays, and Carol pays $10 more than Bob. How much does each person pay? Give each amount rounded to the cent.",
+   "checks": [{"type": "reply_regex", "pattern": "35\\.11"},
+              {"type": "reply_regex", "pattern": "70\\.2[23]"},
+              {"type": "reply_regex", "pattern": "45\\.11"}]},
+
+  {"id": "e03", "request_class": "reasoning",
+   "prompt": "A subscription service has 10,000 users, loses 5% of its users each month, and gains 600 new users each month. What user count does it converge to in the long run?",
+   "checks": [{"type": "reply_regex", "pattern": "12,?000"}]},
+
+  {"id": "e04", "request_class": "file",
+   "prompt": "Create the file {work}/greeting.txt containing exactly this text: hello from anet",
+   "checks": [{"type": "file_regex", "path": "greeting.txt", "pattern": "^\\s*hello from anet\\s*$"}]},
+
+  {"id": "e05", "request_class": "knowledge",
+   "prompt": "Without searching the web, give the default TCP port for PostgreSQL, MySQL, Redis and MongoDB, one per line as `name: port`.",
+   "checks": [{"type": "reply_regex", "pattern": "5432"}, {"type": "reply_regex", "pattern": "3306"},
+              {"type": "reply_regex", "pattern": "6379"}, {"type": "reply_regex", "pattern": "27017"}]},
+
+  {"id": "e06", "request_class": "sequential",
+   "setup": {"data.csv": "name,score\nana,70\nbo,85\ncy,90\ndee,62\neli,93\n"},
+   "prompt": "Read {work}/data.csv (columns name,score), compute the average score, and write {work}/report.md containing a title line and the average rounded to 2 decimal places.",
+   "checks": [{"type": "file_regex", "path": "report.md", "pattern": "80\\.00"}]},
+
+  {"id": "e07", "request_class": "parallel",
+   "prompt": "Three independent jobs: (a) compute with code the sum of the first 50 prime numbers and write just the number to {work}/primes.txt; (b) compute the 30th Fibonacci number (F1 = F2 = 1) and write just the number to {work}/fib.txt; (c) in your reply, state the HTTP status code that means 'Not Found'.",
+   "checks": [{"type": "file_regex", "path": "primes.txt", "pattern": "^\\s*5117\\s*$"},
+              {"type": "file_regex", "path": "fib.txt", "pattern": "^\\s*832040\\s*$"},
+              {"type": "reply_regex", "pattern": "\\b404\\b"}]},
+
+  {"id": "e08", "request_class": "coding",
+   "prompt": "In {work}, write rate_limiter.py with a class TokenBucket(capacity, refill_rate) whose allow() method returns True and consumes one token if one is available, else returns False. Tokens refill continuously at refill_rate per second based on time.monotonic(), never above capacity, and the bucket starts full. Also write test_rate_limiter.py with unittest tests, and run them.",
+   "checks": [{"type": "python", "code": "from rate_limiter import TokenBucket\nb = TokenBucket(2, 0)\nassert b.allow() and b.allow() and not b.allow()\nimport time\nc = TokenBucket(1, 50)\nassert c.allow() and not c.allow()\ntime.sleep(0.1)\nassert c.allow()\n"}]},
+
+  {"id": "e09", "request_class": "coding",
+   "prompt": "In {work}, create a Python package `textstats` with module textstats/core.py providing word_count(text) -> int and top_words(text, n) -> list of (word, count) tuples sorted by count descending (ties alphabetical). Matching is case-insensitive and ignores punctuation. Add textstats/__main__.py so `python -m textstats FILE` prints the word count of FILE. Write unittest tests and run them.",
+   "checks": [{"type": "python", "code": "from textstats.core import word_count, top_words\nassert word_count('Hi, hi there!') == 3\nassert [tuple(x) for x in top_words('b a B c a b', 2)] == [('b', 3), ('a', 2)]\nimport subprocess, sys, pathlib\npathlib.Path('t.txt').write_text('one two, three')\nout = subprocess.run([sys.executable, '-m', 'textstats', 't.txt'], capture_output=True, text=True).stdout\nassert '3' in out, out\n"}]}
+]

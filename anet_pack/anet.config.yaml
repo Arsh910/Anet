@@ -1,4 +1,30 @@
 # Providers: openrouter · google · openai · anthropic · vertex_google · vertex_anthropic
+#            claude_code · codex   (subscriptions — no API key, see below)
+
+# ── Default: your Claude subscription (no API key needed) ───────────────────
+# Out of the box every model call goes through Claude Code on your Claude
+# Pro/Max plan. One-time setup: install Claude Code and log in
+#     npm install -g @anthropic-ai/claude-code
+#     claude            (then /login)
+# ANet stays the front door; Claude Code only supplies the model. Its own tools
+# and system prompt are switched off — the model sees ANet's prompt and ANet's
+# tools, and every tool call still runs inside ANet behind the permission prompt.
+#
+# Agents with no provider of their own use the manager's. Cheap stages
+# (decomposer, compression, memory, skills) run on the same plan's cheap tier
+# (haiku). Models: sonnet · opus · haiku (or a full claude-* id).
+#
+# Prefer Codex (ChatGPT plan)? `codex login`, then:
+#   manager: { provider: codex }          # omit model = Codex's default
+# Mix both, per agent:
+#   agents:
+#     research_agent: { provider: codex }
+# Never bill an API key by accident — any API-provider call fails loudly:
+#   allow_paid_api_fallback: false
+# Optional per-backend settings:
+#   backends:
+#     claude_code: { command: claude, cheap_model: haiku }
+#     codex:       { command: codex, cheap_effort: low }
 
 # Color theme for this pack — set it interactively with /theme, or by hand here.
 theme: mono
@@ -13,47 +39,38 @@ providers:
   #   base_url: http://localhost:20128/v1
   #   env_key: OMNIROUTE_API_KEY
 
-# Manager — plans and coordinates every request.
-# Default is a free OpenRouter model so a single free key works out of the box.
-# Swap for a stronger model (e.g. anthropic/claude-sonnet-4.6) once you've added a key.
-# Per-agent overrides. Each agent uses the free default below; give any agent a
-# stronger model/provider as you like. Omit an agent entirely to use the manager's.
+# Manager — plans and coordinates every request, and is the default for agents.
+manager:
+  provider: claude_code
+  model: sonnet
+
+# Per-agent overrides. Omit an agent (or its provider/model) to use the manager's.
 #   max_steps        — tool-call cap (defaults: research 10, file 25, computer 20, checker 8, code 60)
 #   mcp: [name]      — attach MCP servers from this pack's mcps/ (add one with /addmcp)
 #   task_types: [..] — extra phrases the planner routes to this agent on
 #
-# Example — give code_agent a stronger model and a code-graph MCP:
-#   code_agent:
-#     model: anthropic/claude-sonnet-4.6
-#     provider: anthropic
-#     mcp: [codegraph]
-
-manager:
-  model: gemini-3.6-flash
-  provider: google
+# Example — a stronger model for code, a lighter one for research:
+#   code_agent:     { provider: claude_code, model: opus }
+#   research_agent: { provider: claude_code, model: haiku }
+# API providers work too (needs a key): { provider: anthropic, model: claude-sonnet-4-6 }
 
 agents:
   research_agent:
-    model: gemini-3.6-flash
-    provider: google
+    provider: claude_code
+    model: sonnet
 
   # computer_agent:
-  #   model: openai/gpt-5.4-mini
-  #   provider: openrouter
+  #   provider: claude_code
+  #   model: sonnet
 
   checker_agent:
-    model: gemini-3.6-flash
-    provider: google
+    provider: claude_code
+    model: sonnet
 
   code_agent:
-    model: gemini-3.6-flash
-    provider: google
-    mcp: [ponytail, playwrite, gentleman-book, open-design]     # playwright moved here (file_agent retired)
-    task_types:
-    - "ponytail mcp"
-    - "playwright mcp"
-    - "gentleman-book"
-    - "open-design"
+    provider: claude_code
+    model: sonnet
+    # mcp: [playwright]          # browser automation — needs Node.js (see mcps/playwright)
 
 # Self-improving skills — written after complex tasks, injected into relevant ones.
 
@@ -137,15 +154,15 @@ persona:
   soul_file: SOUL.md
   enabled: true
 
-# Prompt caching — ON for every agent, model and engine by default. (make sure for this, models are from anthropic)
+# Prompt caching — ON for every agent, model and engine by default (Claude Code caches automatically).
 caching:
   attempt_all_models: false
 
 # Trajectory reduction (AgentDiet, arXiv:2509.23586) — applies to EVERY engine.
 # diet:
 #   enabled: true
-#   model: openai/gpt-5.4-nano      # a CHEAP model — defaults to the manager model
-#   provider: openrouter
+#   model: haiku                    # a CHEAP model — defaults to the manager's cheap tier
+#   provider: claude_code
 #   theta: 500   # min tokens in a step before reducing it (and min saving to accept)
 #   a: 2         # reduce the step this far back — never the ones still in play
 #   b: 1         # steps of surrounding context given to the reducer
@@ -183,14 +200,19 @@ orchestration:
   #   # composes several related file/data operations, which cut actions ~30% in
   #   # the paper. code_execution stays confirm-gated either way.
   #   style: react
+  #   # Deferred tools (default on): only the everyday tools (file, edit, shell,
+  #   # grep, glob, web search/fetch, spawn, ask_user) send their full schema on
+  #   # every request; the rest sit behind one `use_tool` entry and are loaded
+  #   # when used. Roughly halves the fixed cost of every turn.
+  #   defer_tools: true
+  #   core_tools: [file_tool, edit_tool, shell_tool, grep_tool, glob_tool,
+  #                web_search, web_fetch, spawn_tool, ask_user]
 
-  # Auxiliary stages (compress, skills, memory, diet, decomposer) already default
-  # to a cheap flash-class model rather than inheriting `manager` — summarising is
-  # not the work the strong model is for. Override any of them here; the
-  # synthesizer deliberately still follows the manager model.
-  # compress:
-  #   model: gemini-2.5-flash
-  #   provider: openrouter
-  # skills:  { model: gemini-2.5-flash, provider: openrouter }
-  # memory:  { model: gemini-2.5-flash, provider: openrouter }
-  # diet:    { model: gemini-2.5-flash, provider: openrouter }
+  # Auxiliary stages (compress, skills, memory, diet, decomposer) run on the
+  # manager's subscription at its cheap tier (haiku on Claude Code) — summarising
+  # is not the work the strong model is for. The synthesizer follows the manager.
+  # Override any of them here:
+  # compress: { provider: claude_code, model: haiku }
+  # skills:   { provider: claude_code, model: haiku }
+  # memory:   { provider: claude_code, model: haiku }
+  # diet:     { provider: claude_code, model: haiku }

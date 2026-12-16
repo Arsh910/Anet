@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anet"
-version = "0.0.2"
+version = "0.0.3"
 description = "A local, multi-agent AI assistant — run a different model per agent, with self-built tools, MCP, memory, and shareable packs."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -58,6 +58,11 @@ packages = ["anet", "anet_pack"]
 
 [tool.hatch.build]
 exclude = [
+    # Personal MCP servers that only work on the author's machine (local paths,
+    # vendored deps not installed, a Windows binary). Not part of the release.
+    "anet_pack/mcps/open-design",
+    "anet_pack/mcps/ponytail",
+    "anet_pack/mcps/gentleman-book",
     # The vendored codegraph MCP is huge, machine-specific, and carries its own
     # .git/node_modules — users install MCP servers themselves via /addmcp.
     "anet_pack/mcps/codegraph",
@@ -74,6 +79,11 @@ exclude = [
 
 [tool.hatch.build.targets.sdist]
 exclude = [
+    # Personal MCP servers that only work on the author's machine (local paths,
+    # vendored deps not installed, a Windows binary). Not part of the release.
+    "anet_pack/mcps/open-design",
+    "anet_pack/mcps/ponytail",
+    "anet_pack/mcps/gentleman-book",
     "anet_pack/mcps/codegraph",
     "**/node_modules",
     "**/__pycache__",

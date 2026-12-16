@@ -61,7 +61,13 @@ def compose(description: str, global_context: str = "", forward_context: str = "
     if forward_context and forward_context.strip():
         parts.append(f"## Relevant prior results\n{forward_context.strip()}")
     parts.append(f"## Your task\n{description.strip()}")
-    return "\n\n".join(parts)
+    prompt = "\n\n".join(parts)
+    try:   # efficiency accounting: context handed over beyond the task itself
+        from anet.core import tokens as _tok
+        _tok.note_handover(len(prompt) - len(description.strip()))
+    except Exception:
+        pass
+    return prompt
 
 
 def accumulate_predecessors(st: Subtask, outputs: dict[str, str], budget: int) -> str:

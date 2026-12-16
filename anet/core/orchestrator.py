@@ -21,6 +21,7 @@ from typing import Callable
 from uuid import uuid4
 
 from anet.core import agent_runner
+from anet.core import deferred_tools as _deferred
 from anet.core.context import on_confirm as _confirm_var, on_output as _output_var, is_cancelled as _is_cancelled
 
 # Safety valve — only fires if the model never stops calling tools.
@@ -343,7 +344,7 @@ _OFFLOAD_HEAD_CHARS = 1200   # inline preview kept in the message
 # Tools whose results must stay inline whatever their size: their output IS the
 # interaction (a user's answer, the todo list, a memory record) rather than bulk
 # data the model can go read later.
-_NO_OFFLOAD_TOOLS: set[str] = {"ask_user", "todo_tool", "memory_tool"}
+_NO_OFFLOAD_TOOLS: set[str] = {"ask_user", "todo_tool", "memory_tool", "use_tool"}
 
 _OFFLOAD_KEEP_DAYS = 14      # scratch files older than this are swept at startup
 
@@ -531,6 +532,13 @@ async def run(
     messages.extend(history)
     messages.append({"role": "user", "content": _turn_ctx + user_message})
 
+    # Subscription backends (Claude Code / Codex) drive their own model ↔ tool
+    # iterations; every tool call still comes back here to run. Trajectory
+    # reduction below doesn't apply — the CLI owns its in-turn context.
+    if agent_runner.is_cli_provider(agent.get("provider")):
+        from anet.core import cli_loop
+        return await cli_loop.run(agent, tool_map, messages, user_message, on_status)
+
     # Trajectory reduction (AgentDiet). Everything up to here — system prompt,
     # history, the task itself — is the fixed base and is never reduced; only
     # the tool results the loop appends below are eligible. Off unless a
@@ -619,6 +627,15 @@ async def run(
 
             # Inject agent name for tools that need to know who is calling (e.g. for storage paths)
             arguments["_agent_name"] = agent_name
+
+            # Deferred tools: use_tool(name, arguments) becomes the real call
+            # here, before any gate, so it is checked exactly like a direct one.
+            called_name, arguments, _answered = _deferred.unwrap(called_name, arguments, tool_map)
+            if _answered is not None:
+                planned.append({"id": tool_call.id, "called": called_name, "resolved": None,
+                                "args": arguments, "result": _answered, "declined": False,
+                                "read_only": True})
+                continue
 
             # ── Skill creation: track total calls and retries ─────────────────
             _total_tool_calls += 1

@@ -188,7 +188,14 @@ class AnetLLMClient(LLMClient):
         provider = (provider or _DEFAULT_PROVIDER).lower()
         if provider in ("claude",):
             provider = "openrouter"   # no sync anthropic path here; route via OpenRouter
-        cfg = _PROVIDERS.get(provider) or _PROVIDERS[_DEFAULT_PROVIDER]
+        from anet.core.agent_runner import is_cli_provider, _guard_paid
+        if is_cli_provider(provider):
+            from anet.core.backends.shim import CliChatClient
+            return CliChatClient(provider, sync=True), model
+        if provider not in _PROVIDERS:
+            provider = _DEFAULT_PROVIDER
+        _guard_paid(provider, "memory")
+        cfg = _PROVIDERS[provider]
         from openai import OpenAI
         api_key = os.getenv(cfg["env_key"]) or "missing"
         return OpenAI(api_key=api_key, base_url=cfg["base_url"], timeout=120), model
