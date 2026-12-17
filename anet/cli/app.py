@@ -468,34 +468,36 @@ async def _context_check(store: ConversationStore, thread_id: str) -> None:
 # ── User profile update (called on any exit — clean, Ctrl+C, or interrupt) ────
 
 async def _update_user_profile(store: ConversationStore, thread_id: str) -> None:
-    """On exit, hand this session's history to mem0, which extracts the salient
-    facts and folds them into long-term memory (de-duplicating against what it
-    already knows). This is the session-end pass that complements the periodic
-    in-session extraction; both go through the same mem0 store."""
+    """On exit, hand this session's NEW messages to long-term memory, which
+    extracts the salient facts (a model call). Only what memory hasn't seen yet
+    is sent, small talk alone is skipped, and the call itself runs in a
+    detached process (profile_flush) so exit doesn't wait on it. If that
+    process can't start, it runs here instead, as before."""
     from anet.core.config_loader import load as _load_cfg
-    if not _load_cfg().get("memory", {}).get("user_profile_enabled", True):
+    mem_cfg = _load_cfg().get("memory", {}) or {}
+    if not mem_cfg.get("user_profile_enabled", True):
         return
-
+    from anet.cli import profile_flush as _pf
     try:
-        # Text-only: mem0 extracts facts from what was actually said, and raw
+        # Text-only: memory extracts facts from what was actually said, and raw
         # tool-result JSON is noise it would try to mine.
-        messages = await store.load_visible(thread_id)
+        visible = await store.load_visible(thread_id)
+        new = _pf.pending(visible, await store.get_memory_mark(thread_id))
     except Exception:
         return
-    if not messages:
+    if not _pf.worth_saving(new):
+        if new:
+            await store.set_memory_mark(thread_id, len(visible))
         return
-
-    try:
-        from anet.core import memory_store
-        if not memory_store.is_available():
-            return
-        res = await asyncio.to_thread(
-            memory_store.add_conversation, messages[-40:], run_id=thread_id
-        )
-        if res.get("results"):
-            console.print(f"[dim]  ✓ Memory updated ({len(res['results'])} change(s)).[/dim]")
-    except Exception as exc:
-        console.print(f"[dim]  Memory update skipped: {exc}[/dim]")
+    if mem_cfg.get("profile_in_background", True) and _pf.spawn(str(_SHARED_DB_PATH), thread_id):
+        console.print(f"[dim]  saving {len(new)} new message(s) to memory in the background[/dim]")
+        return
+    console.print("[dim]  saving user profile...[/dim]")
+    lines: list[str] = []
+    await asyncio.wait_for(_pf.flush(str(_SHARED_DB_PATH), thread_id, log=lines.append),
+                           timeout=15.0)
+    if lines and "memory updated" in lines[-1]:
+        console.print(f"[dim]  ✓ {lines[-1].split(': ', 1)[-1].capitalize()}.[/dim]")
 
 
 # ── Startup helpers ───────────────────────────────────────────────────────────
@@ -1917,12 +1919,49 @@ async def _cmd_packsmith_new(name: str) -> None:
 
 
 
+def _session_msg_counts() -> dict[str, int]:
+    """Message count per thread in the shared db (one query; {} if none/missing)."""
+    if not _SHARED_DB_PATH.exists():
+        return {}
+    import sqlite3
+    try:
+        con = sqlite3.connect(str(_SHARED_DB_PATH))
+        try:
+            rows = con.execute(
+                "SELECT thread, COUNT(*) FROM messages GROUP BY thread"
+            ).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {}
+    return {t: n for t, n in rows}
+
+
 def _list_session_dirs() -> list[Path]:
-    """Return session dirs sorted newest first (by mtime)."""
+    """Return session dirs that hold at least one message, newest first (by mtime).
+    Empty sessions are never listed — there is nothing in them to go back to."""
     if not _MEMORY_DIR.exists():
         return []
-    dirs = [d for d in _MEMORY_DIR.iterdir() if d.is_dir()]
+    counts = _session_msg_counts()
+    dirs = [d for d in _MEMORY_DIR.iterdir() if d.is_dir() and counts.get(d.name, 0) > 0]
     return sorted(dirs, key=lambda d: d.stat().st_mtime, reverse=True)
+
+
+def _prune_empty_sessions(keep: str | None = None) -> None:
+    """Delete session folders left behind with no messages (older versions created
+    one on every start). Only folders holding nothing but title.txt are removed."""
+    if not _MEMORY_DIR.exists():
+        return
+    import shutil
+    counts = _session_msg_counts()
+    for d in _MEMORY_DIR.iterdir():
+        if not d.is_dir() or d.name == keep or counts.get(d.name, 0) > 0:
+            continue
+        try:
+            if all(f.name == "title.txt" and f.is_file() for f in d.iterdir()):
+                shutil.rmtree(d)
+        except OSError:
+            continue
 
 
 def _session_title(session_dir: Path) -> str:
@@ -1934,7 +1973,9 @@ def _session_title(session_dir: Path) -> str:
 
 
 def _save_session_title(session_dir: Path, user_input: str) -> None:
-    """Save first-message title once (never overwrites)."""
+    """Save first-message title once (never overwrites). This is also where a
+    session's folder is first created: a session exists only once it has a message."""
+    session_dir.mkdir(parents=True, exist_ok=True)
     title_file = session_dir / "title.txt"
     if title_file.exists():
         return
@@ -1988,6 +2029,52 @@ def _print_sessions(current: str | None = None) -> None:
     console.print()
 
 
+_HISTORY_TURNS = 10      # turns shown when a session is resumed or switched to
+
+
+async def _print_history(store: ConversationStore | None, thread_id: str,
+                         max_turns: int = _HISTORY_TURNS) -> None:
+    """Show the session's recent turns the way they looked live: the user's
+    message, a dim count of tools used, and the answer panel. Reads the local
+    db only — no model calls, no tokens."""
+    if store is None:
+        return
+    from anet.cli.history_view import build_turns
+    try:
+        turns = build_turns(await store.load(thread_id), await store.load_inputs(thread_id))
+    except Exception as exc:
+        console.print(f"  [dim]Could not load earlier messages: {exc}[/dim]\n")
+        return
+    turns = [t for t in turns if t["user"] or t["answer"]]
+    if not turns:
+        return
+    hidden, shown = len(turns) - max_turns, turns[-max_turns:]
+    console.print(Rule("[dim]earlier in this session[/dim]", style="dim"))
+    if hidden > 0:
+        console.print(f"  [dim]… {hidden} earlier turn{'s' if hidden != 1 else ''} "
+                      "(not shown)[/dim]\n")
+    for t in shown:
+        if t["user"]:
+            console.print(Panel(_escape_markup(t["user"]), title="[bold]You[/bold]",
+                                title_align="left", border_style="dim",
+                                padding=(0, 1), box=HORIZONTALS))
+        if t["tools"]:
+            console.print(f"  [dim]used {t['tools']} tool{'s' if t['tools'] != 1 else ''}[/dim]")
+        if t["answer"]:
+            console.print(Panel(
+                Markdown(t["answer"]),
+                title=f"[bold]{_ASSISTANT_NAME}[/bold]",
+                title_align="left",
+                border_style="assistant",
+                padding=(1, 2),
+                box=HORIZONTALS,
+            ))
+        else:
+            console.print("  [dim](no answer — this turn was stopped)[/dim]\n")
+    console.print(Rule(style="dim"))
+    console.print()
+
+
 def _list_sessions_cmd() -> None:
     _print_sessions()
     console.print("[dim]Resume with:  python main.py --session <name>[/dim]")
@@ -2031,9 +2118,8 @@ async def _handle_slash(
         global _session_turn_count, _last_context_prompt_n
         _session_turn_count = 0
         _last_context_prompt_n = 0
+        # Nothing is written yet: the session is saved with its first message.
         new_id = _new_session_id()
-        _save_last_session(new_id)
-        (_MEMORY_DIR / new_id).mkdir(parents=True, exist_ok=True)
         config["configurable"]["thread_id"] = new_id
         console.print(f"\n  [dim]New session:[/dim] [bold]{new_id}[/bold]\n")
 
@@ -2071,6 +2157,7 @@ async def _handle_slash(
             n = _session_msg_count(sid)
             console.print(f"\n  [green]Switched to[/green] [bold]{sid}[/bold] "
                           f"[dim]({n} msg — history loaded)[/dim]\n")
+            await _print_history(store, sid)
         elif sid and sid == current:
             console.print(f"\n  [dim]Already in [bold]{sid}[/bold].[/dim]\n")
 
@@ -2543,6 +2630,12 @@ async def _chat_turn(
     # Save first-message title for session listing
     session_dir = _MEMORY_DIR / config["configurable"]["thread_id"]
     _save_session_title(session_dir, user_input)
+    _save_last_session(config["configurable"]["thread_id"])
+    try:
+        # What was typed, for showing this turn when the session is resumed.
+        await store.record_input(config["configurable"]["thread_id"], user_input)
+    except Exception:
+        pass
 
     # Clear any leftover todos from the previous task — the checklist is per-task,
     # not persistent. Agents that forget to call todo_tool(clear) at the end would
@@ -3025,12 +3118,12 @@ async def main() -> None:
 
     # ── Resolve session ───────────────────────────────────────────────────────
     thread_id, session_label = _resolve_session(args)
-    _save_last_session(thread_id)
 
     # All sessions share one db, keyed by thread_id. Each session keeps a
-    # subfolder (memory/<session_id>/) for metadata only (title.txt).
-    session_dir = _MEMORY_DIR / thread_id
-    session_dir.mkdir(parents=True, exist_ok=True)
+    # subfolder (sessions/<session_id>/) for metadata only (title.txt). Neither
+    # is written until the first message, so empty sessions are never saved;
+    # last_session.txt likewise moves only when a message is sent.
+    _prune_empty_sessions(keep=thread_id)
 
     async with ConversationStore(str(_SHARED_DB_PATH)) as store:
         config = {"configurable": {"thread_id": thread_id}}
@@ -3202,6 +3295,8 @@ async def main() -> None:
 
         # Mutable box so the hot-reload path always references the current Engine.
         engine_box = [engine]
+        # Resumed session (--resume / --session): show where it left off.
+        await _print_history(store, thread_id)
         _resize_task = asyncio.create_task(_reflow.watch())
         try:
             async def _loop_with_hotreload() -> None:
@@ -3234,7 +3329,6 @@ async def main() -> None:
                 console.print("\n[dim]Session interrupted.[/dim]")
             finally:
                 # Save user profile on ANY exit — clean, Ctrl+C, or terminal close
-                console.print("[dim]  saving user profile...[/dim]")
                 try:
                     await asyncio.wait_for(
                         _update_user_profile(store, thread_id),

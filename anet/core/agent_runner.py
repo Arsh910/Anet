@@ -63,11 +63,12 @@ _BUILTIN_PROVIDERS: dict[str, dict] = {
     # `provider in _PROVIDERS` check accepts them.
     "claude_code": {"base_url": "", "env_key": "", "cli": True},
     "codex":       {"base_url": "", "env_key": "", "cli": True},
+    "antigravity": {"base_url": "", "env_key": "", "cli": True},
 }
 
 
 def is_cli_provider(provider: str | None) -> bool:
-    """True when the provider is a subscription CLI backend (claude_code / codex)."""
+    """True when the provider is a subscription CLI backend (claude_code / codex / antigravity)."""
     from anet.core import backends
     return backends.is_cli(provider)
 
@@ -95,7 +96,7 @@ def _guard_paid(provider: str, what: str = "") -> None:
     raise RuntimeError(
         f"Blocked a call to paid API provider '{provider}'{f' ({what})' if what else ''}: "
         f"allow_paid_api_fallback is false. Point this model at a subscription backend "
-        f"(provider: claude_code or codex) in anet.config.yaml, or allow paid APIs."
+        f"(provider: claude_code, codex or antigravity) in anet.config.yaml, or allow paid APIs."
     )
 
 

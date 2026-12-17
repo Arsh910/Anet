@@ -1,0 +1,66 @@
+2026-12-17 11:54:30,352 - INFO - Image not found locally, attempting to pull...
+2026-12-17 11:56:41,181 - INFO - Creating container for astropy__astropy-14365...
+2026-12-17 11:56:47,085 - INFO - Container for astropy__astropy-14365 created: 8984cc79a6049eed2a1fa3e5350b9609b302ccdeff93d1757fd6cfaf69e59fe8
+2026-12-17 11:56:51,370 - INFO - Container for astropy__astropy-14365 started: 8984cc79a6049eed2a1fa3e5350b9609b302ccdeff93d1757fd6cfaf69e59fe8
+2026-12-17 11:56:51,373 - INFO - Intermediate patch for astropy__astropy-14365 written to logs/run_evaluation/r1/anet-adaptorch/astropy__astropy-14365/patch.diff, now applying to container...
+2026-12-17 11:56:51,555 - INFO - >>>>> Applied Patch:
+Checking patch astropy/io/ascii/qdp.py...
+warning: astropy/io/ascii/qdp.py has type 100755, expected 100644
+Applied patch astropy/io/ascii/qdp.py cleanly.
+
+2026-12-17 11:56:51,952 - INFO - Git diff before:
+diff --git a/astropy/io/ascii/qdp.py b/astropy/io/ascii/qdp.py
+index 83a4f004a..5324dc81c 100755
+--- a/astropy/io/ascii/qdp.py
++++ b/astropy/io/ascii/qdp.py
+@@ -68,7 +68,7 @@ def _line_type(line, delimiter=None):
+     _new_re = rf"NO({sep}NO)+"
+     _data_re = rf"({_decimal_re}|NO|[-+]?nan)({sep}({_decimal_re}|NO|[-+]?nan))*)"
+     _type_re = rf"^\s*((?P<command>{_command_re})|(?P<new>{_new_re})|(?P<data>{_data_re})?\s*(\!(?P<comment>.*))?\s*$"
+-    _line_type_re = re.compile(_type_re)
++    _line_type_re = re.compile(_type_re, re.IGNORECASE)
+     line = line.strip()
+     if not line:
+         return "comment"
+@@ -306,7 +306,7 @@ def _get_tables_from_qdp_file(qdp_file, input_colnames=None, delimiter=None):
+ 
+             values = []
+             for v in line.split(delimiter):
+-                if v == "NO":
++                if v.upper() == "NO":
+                     values.append(np.ma.masked)
+                 else:
+                     # Understand if number is int or float
+2026-12-17 11:56:51,954 - INFO - Eval script for astropy__astropy-14365 written to logs/run_evaluation/r1/anet-adaptorch/astropy__astropy-14365/eval.sh; copying to container...
+2026-12-17 11:57:52,456 - INFO - Test runtime: 60.41 seconds
+2026-12-17 11:57:52,461 - INFO - Test output for astropy__astropy-14365 written to logs/run_evaluation/r1/anet-adaptorch/astropy__astropy-14365/test_output.txt
+2026-12-17 11:57:52,550 - INFO - Git diff after:
+diff --git a/astropy/io/ascii/qdp.py b/astropy/io/ascii/qdp.py
+index 83a4f004a..5324dc81c 100755
+--- a/astropy/io/ascii/qdp.py
++++ b/astropy/io/ascii/qdp.py
+@@ -68,7 +68,7 @@ def _line_type(line, delimiter=None):
+     _new_re = rf"NO({sep}NO)+"
+     _data_re = rf"({_decimal_re}|NO|[-+]?nan)({sep}({_decimal_re}|NO|[-+]?nan))*)"
+     _type_re = rf"^\s*((?P<command>{_command_re})|(?P<new>{_new_re})|(?P<data>{_data_re})?\s*(\!(?P<comment>.*))?\s*$"
+-    _line_type_re = re.compile(_type_re)
++    _line_type_re = re.compile(_type_re, re.IGNORECASE)
+     line = line.strip()
+     if not line:
+         return "comment"
+@@ -306,7 +306,7 @@ def _get_tables_from_qdp_file(qdp_file, input_colnames=None, delimiter=None):
+ 
+             values = []
+             for v in line.split(delimiter):
+-                if v == "NO":
++                if v.upper() == "NO":
+                     values.append(np.ma.masked)
+                 else:
+                     # Understand if number is int or float
+2026-12-17 11:57:52,551 - INFO - Grading answer for astropy__astropy-14365...
+2026-12-17 11:57:52,558 - INFO - report: {'astropy__astropy-14365': {'patch_is_None': False, 'patch_exists': True, 'patch_successfully_applied': True, 'resolved': True, 'infra_failure': False, 'tests_status': {'FAIL_TO_PASS': {'success': ['astropy/io/ascii/tests/test_qdp.py::test_roundtrip[True]'], 'failure': []}, 'PASS_TO_PASS': {'success': ['astropy/io/ascii/tests/test_qdp.py::test_get_tables_from_qdp_file', 'astropy/io/ascii/tests/test_qdp.py::test_roundtrip[False]', 'astropy/io/ascii/tests/test_qdp.py::test_read_example', 'astropy/io/ascii/tests/test_qdp.py::test_roundtrip_example', 'astropy/io/ascii/tests/test_qdp.py::test_roundtrip_example_comma', 'astropy/io/ascii/tests/test_qdp.py::test_read_write_simple', 'astropy/io/ascii/tests/test_qdp.py::test_read_write_simple_specify_name', 'astropy/io/ascii/tests/test_qdp.py::test_get_lines_from_qdp'], 'failure': []}, 'FAIL_TO_FAIL': {'success': [], 'failure': []}, 'PASS_TO_FAIL': {'success': [], 'failure': []}}}}
+Result for astropy__astropy-14365: resolved: True
+2026-12-17 11:57:52,560 - INFO - Attempting to stop container sweb.eval.astropy__astropy-14365.r1...
+2026-12-17 11:58:10,095 - INFO - Container sweb.eval.astropy__astropy-14365.r1 stopped successfully.
+2026-12-17 11:58:10,096 - INFO - Attempting to remove container sweb.eval.astropy__astropy-14365.r1...
+2026-12-17 11:58:11,360 - INFO - Container sweb.eval.astropy__astropy-14365.r1 removed successfully.

@@ -1,0 +1,46 @@
+2026-12-17 11:54:30,355 - INFO - Image not found locally, attempting to pull...
+2026-12-17 11:56:32,261 - INFO - Creating container for astropy__astropy-12907...
+2026-12-17 11:56:43,627 - INFO - Container for astropy__astropy-12907 created: 6a2b8bfd9ba13348594982b9c6611e8a0d8828ca0f9183b9a253c3e2322990d8
+2026-12-17 11:56:49,981 - INFO - Container for astropy__astropy-12907 started: 6a2b8bfd9ba13348594982b9c6611e8a0d8828ca0f9183b9a253c3e2322990d8
+2026-12-17 11:56:49,984 - INFO - Intermediate patch for astropy__astropy-12907 written to logs/run_evaluation/r1/anet-adaptorch/astropy__astropy-12907/patch.diff, now applying to container...
+2026-12-17 11:56:50,155 - INFO - >>>>> Applied Patch:
+Checking patch astropy/modeling/separable.py...
+warning: astropy/modeling/separable.py has type 100755, expected 100644
+Applied patch astropy/modeling/separable.py cleanly.
+
+2026-12-17 11:56:50,595 - INFO - Git diff before:
+diff --git a/astropy/modeling/separable.py b/astropy/modeling/separable.py
+index a308e2729..45bea3608 100755
+--- a/astropy/modeling/separable.py
++++ b/astropy/modeling/separable.py
+@@ -242,7 +242,7 @@ def _cstack(left, right):
+         cright = _coord_matrix(right, 'right', noutp)
+     else:
+         cright = np.zeros((noutp, right.shape[1]))
+-        cright[-right.shape[0]:, -right.shape[1]:] = 1
++        cright[-right.shape[0]:, -right.shape[1]:] = right
+ 
+     return np.hstack([cleft, cright])
+2026-12-17 11:56:50,597 - INFO - Eval script for astropy__astropy-12907 written to logs/run_evaluation/r1/anet-adaptorch/astropy__astropy-12907/eval.sh; copying to container...
+2026-12-17 11:58:03,705 - INFO - Test runtime: 73.01 seconds
+2026-12-17 11:58:03,710 - INFO - Test output for astropy__astropy-12907 written to logs/run_evaluation/r1/anet-adaptorch/astropy__astropy-12907/test_output.txt
+2026-12-17 11:58:03,798 - INFO - Git diff after:
+diff --git a/astropy/modeling/separable.py b/astropy/modeling/separable.py
+index a308e2729..45bea3608 100755
+--- a/astropy/modeling/separable.py
++++ b/astropy/modeling/separable.py
+@@ -242,7 +242,7 @@ def _cstack(left, right):
+         cright = _coord_matrix(right, 'right', noutp)
+     else:
+         cright = np.zeros((noutp, right.shape[1]))
+-        cright[-right.shape[0]:, -right.shape[1]:] = 1
++        cright[-right.shape[0]:, -right.shape[1]:] = right
+ 
+     return np.hstack([cleft, cright])
+2026-12-17 11:58:03,799 - INFO - Grading answer for astropy__astropy-12907...
+2026-12-17 11:58:03,806 - INFO - report: {'astropy__astropy-12907': {'patch_is_None': False, 'patch_exists': True, 'patch_successfully_applied': True, 'resolved': True, 'infra_failure': False, 'tests_status': {'FAIL_TO_PASS': {'success': ['astropy/modeling/tests/test_separable.py::test_separable[compound_model6-result6]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model9-result9]'], 'failure': []}, 'PASS_TO_PASS': {'success': ['astropy/modeling/tests/test_separable.py::test_coord_matrix', 'astropy/modeling/tests/test_separable.py::test_cdot', 'astropy/modeling/tests/test_separable.py::test_cstack', 'astropy/modeling/tests/test_separable.py::test_arith_oper', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model0-result0]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model1-result1]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model2-result2]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model3-result3]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model4-result4]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model5-result5]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model7-result7]', 'astropy/modeling/tests/test_separable.py::test_separable[compound_model8-result8]', 'astropy/modeling/tests/test_separable.py::test_custom_model_separable'], 'failure': []}, 'FAIL_TO_FAIL': {'success': [], 'failure': []}, 'PASS_TO_FAIL': {'success': [], 'failure': []}}}}
+Result for astropy__astropy-12907: resolved: True
+2026-12-17 11:58:03,808 - INFO - Attempting to stop container sweb.eval.astropy__astropy-12907.r1...
+2026-12-17 11:58:20,135 - INFO - Container sweb.eval.astropy__astropy-12907.r1 stopped successfully.
+2026-12-17 11:58:20,135 - INFO - Attempting to remove container sweb.eval.astropy__astropy-12907.r1...
+2026-12-17 11:58:20,656 - INFO - Container sweb.eval.astropy__astropy-12907.r1 removed successfully.

@@ -14,7 +14,7 @@
 
 **A local, multi-agent AI assistant that routes each request to the right specialist — on the model and provider _you_ choose.** Out of the box it researches the web, writes and runs code, manages files, and automates your Windows desktop — planned and coordinated automatically, with a confirmation gate before anything touches your shell or files. Anything beyond that (browsers, messaging, your own APIs) you add as tools, agents, and MCP servers — and bundle into shareable **packs**.
 
-**Runs on the subscription you already pay for.** Out of the box ANet uses your **Claude Pro/Max** plan through Claude Code — no API key, no extra credits. A **ChatGPT** plan works too, through Codex. Prefer API models? Use any model, per agent — Claude for code, Gemini for research, GPT for planning — via [OpenRouter](https://openrouter.ai), Google, OpenAI, Anthropic, or Vertex AI, set in one YAML file. No framework lock-in, no LangChain.
+**Runs on the subscription you already pay for.** Out of the box ANet uses your **Claude Pro/Max** plan through Claude Code — no API key, no extra credits. A **ChatGPT** plan works too, through Codex, and a **Google AI** plan through Antigravity. Prefer API models? Use any model, per agent — Claude for code, Gemini for research, GPT for planning — via [OpenRouter](https://openrouter.ai), Google, OpenAI, Anthropic, or Vertex AI, set in one YAML file. No framework lock-in, no LangChain.
 
 <table>
 <tr><td><b>Multi-agent, multi-model</b></td><td>Four built-in agents (research, code, computer, checker) plus your own. Each picks its own model + provider in <code>anet.config.yaml</code>. The manager plans a DAG and runs independent steps in parallel.</td></tr>
@@ -108,6 +108,19 @@ agents:
   research_agent: { provider: codex }
 ```
 
+### 5b. Optional: use Antigravity (Google AI plan)
+
+Install the [Antigravity CLI](https://antigravity.google/docs/cli), run `agy` once and sign in with Google, then:
+
+```yaml
+manager: { provider: antigravity, model: high }   # low · medium · high · xhigh
+# — or per agent —
+agents:
+  research_agent: { provider: antigravity, model: low }
+```
+
+`model` takes a full id from `agy models` (e.g. `gemini-4-hydrogen-low`) or just the effort level. Omit it for Antigravity's default.
+
 ### 6. Optional: API keys
 
 API providers (OpenRouter, Google, OpenAI, Anthropic, Vertex AI) work alongside or instead of subscriptions. Run **`/keys`** in the prompt — it opens `~/.anet/.env` in your editor — add the key (e.g. `OPENROUTER_API_KEY`), then set that provider for the manager or an agent. See [Configuration](#configuration).
@@ -136,10 +149,11 @@ Remove the `model:`/`provider:` lines from agents you want to follow the manager
 |---|---|
 | `'claude' is not installed or not on PATH` | Run step 2. If it's installed, open a new terminal so npm's global folder is on PATH, or set `backends: { claude_code: { command: "C:/path/to/claude.cmd" } }`. |
 | `claude_code: not logged in` | Run `claude`, then `/login`. |
+| `antigravity: not logged in` | Run `agy` and sign in with Google. |
 | `… is not set — needed for …` | That agent is still on an API provider. Point it at `claude_code`, or add the key with `/keys`. |
 | Replies stop with a usage-limit message | Your subscription's usage limit was reached; it resets on the plan's schedule. Switch some agents to `codex` or `haiku` to spread the load. |
 
-> **Note:** using a Claude or ChatGPT subscription through ANet is subject to Anthropic's and OpenAI's terms for those plans. Check that your use fits them.
+> **Note:** using a Claude, ChatGPT or Google AI subscription through ANet is subject to Anthropic's, OpenAI's and Google's terms for those plans. Check that your use fits them.
 
 ---
 
@@ -283,19 +297,27 @@ memory, skills and the confirm gate. The CLI only supplies the model:
   protocol.
 - **Codex:** runs one `codex app-server` with no shell or file access. ANet's
   tools are registered as dynamic tools.
+- **Antigravity:** runs `agy acp` with a custom agent that carries ANet's system
+  prompt and excludes Antigravity's own prompt and tools. ANet's tools are
+  served to it from a local endpoint (127.0.0.1, random port and token), and
+  any other tool it asks to use is refused. Its calls are kept in a separate
+  data folder (`~/.gemini/anet-agy`), out of your own Antigravity history.
 
 Either way, every tool call runs inside ANet behind the permission prompt.
-`ANTHROPIC_API_KEY` is removed from Claude Code's environment, so it bills your
+`ANTHROPIC_API_KEY` is removed from Claude Code's environment (and
+`GEMINI_API_KEY`/`GOOGLE_API_KEY` from Antigravity's), so it bills your
 subscription, not the key.
 
 Measured fixed overhead per call: Claude Code about 0.7k input tokens (about 52k
 with its default setup). Codex about 8.2k, mostly served from cache after the
-first call. Subscription usage limits still apply.
+first call. Antigravity about 0.7k (about 8.4k with its default agent).
+Subscription usage limits still apply.
 
 | Provider key | Auth | Notes |
 |---|---|---|
 | `claude_code` | Claude Code login | Claude models on your Claude subscription |
 | `codex` | `codex login` (ChatGPT) | OpenAI models on your ChatGPT subscription |
+| `antigravity` | `agy` sign-in (Google) | Gemini models on your Google AI subscription |
 | `openrouter` | `OPENROUTER_API_KEY` | 300+ models, free tier |
 | `google` | `GOOGLE_API_KEY` | Gemini direct |
 | `openai` | `OPENAI_API_KEY` | GPT models |

@@ -413,7 +413,7 @@ def main() -> None:
                         help="'efficiency', 'qweenbee' (default), or a path to a suite JSON")
     parser.add_argument("--tasks", default=None, help="comma list of task ids to run")
     parser.add_argument("--backend", default=None,
-                        help="run everything on a subscription: claude_code[:model] | codex[:model]")
+                        help="run everything on a subscription: claude_code[:model] | codex[:model] | antigravity[:model]")
     args = parser.parse_args()
     asyncio.run(main_async(args))
 

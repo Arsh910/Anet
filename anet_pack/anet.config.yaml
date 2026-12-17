@@ -14,15 +14,15 @@ providers:
 # Manager — plans and coordinates every request.
 manager:
   provider: codex
-  model: gpt-6.3-astra
+  model: gpt-6.2-astra
   # max_steps         tool-call cap (defaults: research 10, file 25, computer 20, checker 8, code 60)
   # mcp: [name]       attach MCP servers from this pack's mcps/ (add one with /addmcp)
   # task_types: [..]  extra phrases the planner routes to this agent on
 
 agents:
   research_agent:
-    provider: codex
-    model: gpt-6.3-astra
+    provider: antigravity
+    model: gemini-4-hydrogen-medium
 
   # computer_agent:
     # provider: claude_code
@@ -30,7 +30,7 @@ agents:
 
   checker_agent:
     provider: codex
-    model: gpt-6.2-astra
+    model: gpt-6.3-astra
 
   code_agent:
     provider: claude_code
@@ -52,6 +52,7 @@ skills:
 memory:
   backend: recmem              # recmem | mem0  (switch takes effect on next start)
   user_profile_enabled: true   # run a memory-extraction pass on session exit
+  # profile_in_background: true  # run that pass in a detached process so exit is instant
   nudge_enabled: true
   nudge_interval: 10           # turns between nudges to save useful facts (0 = off)
   incremental_interval: 5      # turns between background memory extractions (0 = off)
@@ -132,7 +133,7 @@ orchestration:
   # anet/solo — the main agent loop; delegates on demand (default)
   # adaptorch — 5-phase decompose/DAG/route/execute/synthesise as the entry gate
   # qweenbee  — LLM planner + temporal executor as the entry gate
-  engine: anet
+  engine: adaptorch
 
   # Which engine orchestrate_tool spins up when the agent decides a sub-problem
   # is big enough to need multi-agent planning. 

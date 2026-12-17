@@ -50,6 +50,24 @@ class ConversationStore:
                 summarized_count  INTEGER NOT NULL DEFAULT 0
             )
         """)
+        # What the user actually typed, one row per turn. Kept apart from
+        # `messages` because those are replayed to the model byte-identically
+        # (with per-turn context prepended); this is only for showing history.
+        await self._db.execute("""
+            CREATE TABLE IF NOT EXISTS inputs (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread  TEXT    NOT NULL,
+                text    TEXT    NOT NULL
+            )
+        """)
+        # How many visible messages of each thread long-term memory has already
+        # been given, so the session-end pass only sends what is new.
+        await self._db.execute("""
+            CREATE TABLE IF NOT EXISTS memory_marks (
+                thread  TEXT PRIMARY KEY,
+                upto    INTEGER NOT NULL DEFAULT 0
+            )
+        """)
         await self._db.commit()
         return self
 
@@ -91,6 +109,30 @@ class ConversationStore:
             and not m.get("tool_calls")
         ]
 
+    async def load_inputs(self, thread_id: str) -> list[str]:
+        """The texts the user typed in this thread, oldest first."""
+        async with self._db.execute(
+            "SELECT text FROM inputs WHERE thread = ? ORDER BY id", (thread_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        return [r[0] for r in rows]
+
+    async def get_memory_mark(self, thread_id: str) -> int:
+        """Visible messages of this thread already handed to long-term memory."""
+        async with self._db.execute(
+            "SELECT upto FROM memory_marks WHERE thread = ?", (thread_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
+    async def set_memory_mark(self, thread_id: str, upto: int) -> None:
+        await self._db.execute(
+            """INSERT INTO memory_marks (thread, upto) VALUES (?, ?)
+               ON CONFLICT(thread) DO UPDATE SET upto = excluded.upto""",
+            (thread_id, int(upto)),
+        )
+        await self._db.commit()
+
     async def message_count(self, thread_id: str) -> int:
         async with self._db.execute(
             "SELECT COUNT(*) FROM messages WHERE thread = ?", (thread_id,)
@@ -129,6 +171,13 @@ class ConversationStore:
         )
         await self._db.commit()
 
+    async def record_input(self, thread_id: str, text: str) -> None:
+        """Remember what the user typed this turn (display only, never sent)."""
+        await self._db.execute(
+            "INSERT INTO inputs (thread, text) VALUES (?, ?)", (thread_id, text)
+        )
+        await self._db.commit()
+
     async def append(self, thread_id: str, role: str, content: str) -> None:
         await self.append_message(thread_id, {"role": role, "content": content})
 
@@ -154,4 +203,6 @@ class ConversationStore:
                 (thread_id, *self._split(m)),
             )
         await self._db.execute("DELETE FROM summaries WHERE thread = ?", (thread_id,))
+        # The visible list was rewritten, so the old position no longer lines up.
+        await self._db.execute("DELETE FROM memory_marks WHERE thread = ?", (thread_id,))
         await self._db.commit()

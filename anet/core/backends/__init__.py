@@ -1,5 +1,5 @@
 """
-backends — run ANet's model calls on the user's Claude Code / Codex subscriptions.
+backends — run ANet's model calls on the user's Claude Code / Codex / Antigravity subscriptions.
 
 ANet stays the front door and owns everything: engines, prompts, memory, tools,
 the confirm gate. These backends only supply the MODEL, borrowed from a CLI the
@@ -9,6 +9,8 @@ user has already installed and logged into:
                     the CLI's stdio control protocol (an "sdk" MCP server)
     codex        →  `codex app-server` JSON-RPC, ANet's tools registered as
                     dynamicTools and executed in-process on item/tool/call
+    antigravity  →  `agy acp` (Agent Client Protocol), a custom agent carrying
+                    ANet's prompt, ANet's tools served over a local MCP endpoint
 
 Both are configured like any other provider:
 
@@ -39,6 +41,9 @@ _ALIASES: dict[str, str] = {
     "claudecode":  "claude_code",
     "codex":       "codex",
     "codex_cli":   "codex",
+    "antigravity": "antigravity",
+    "agy":         "antigravity",
+    "google_antigravity": "antigravity",
 }
 
 _instances: dict[str, CliBackend] = {}
@@ -69,6 +74,9 @@ def get(provider: str) -> CliBackend:
         if name == "claude_code":
             from anet.core.backends.claude_code import ClaudeCodeBackend
             inst = ClaudeCodeBackend()
+        elif name == "antigravity":
+            from anet.core.backends.antigravity import AntigravityBackend
+            inst = AntigravityBackend()
         else:
             from anet.core.backends.codex import CodexBackend
             inst = CodexBackend()

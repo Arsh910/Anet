@@ -78,6 +78,7 @@ def backend_config(name: str) -> dict:
 _INSTALL_HINTS = {
     "claude": "install with `npm install -g @anthropic-ai/claude-code`, then run `claude` and /login",
     "codex":  "install with `npm install -g @openai/codex`, then run `codex login`",
+    "agy":    "install the Antigravity CLI (https://antigravity.google/docs/cli), then run `agy` and sign in with Google",
 }
 
 
