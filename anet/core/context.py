@@ -24,16 +24,16 @@ on_confirm: ContextVar[Callable[[str, str, dict], Awaitable[bool]]] = ContextVar
     "on_confirm", default=_auto_approve
 )
 
-# Persistent output callback — for content that should appear above the live
-# spinner and remain visible after it clears (e.g. file diffs, tool outputs).
-# main.py installs a Rich console printer; default is a no-op.
-on_output: ContextVar[Callable[[str], None]] = ContextVar(
+# File change callback — called with a file_changes.FileChange after a tool edits
+# or writes a file, to show above the live spinner and stay visible after it.
+# The CLI installs a Rich console printer; default is a no-op.
+on_output: ContextVar[Callable[[object], None]] = ContextVar(
     "on_output", default=lambda _: None
 )
 
 # Notice callback — a short, persistent one-line note printed above the spinner and
 # left on screen (e.g. "shell running — Ctrl+O to view"). Distinct from on_output,
-# which is formatted as a diff panel. Default no-op; the CLI installs a printer.
+# which is drawn as a diff. Default no-op; the CLI installs a printer.
 on_notice: ContextVar[Callable[[str], None]] = ContextVar(
     "on_notice", default=lambda _: None
 )

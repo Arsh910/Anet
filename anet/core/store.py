@@ -57,9 +57,18 @@ class ConversationStore:
             CREATE TABLE IF NOT EXISTS inputs (
                 id      INTEGER PRIMARY KEY AUTOINCREMENT,
                 thread  TEXT    NOT NULL,
-                text    TEXT    NOT NULL
+                text    TEXT    NOT NULL,
+                activity TEXT   NOT NULL DEFAULT ''
             )
         """)
+        # `activity` (JSON) is what the turn showed while it ran: the thinking
+        # steps and the file changes. Display only. Added after the table was.
+        try:
+            await self._db.execute(
+                "ALTER TABLE inputs ADD COLUMN activity TEXT NOT NULL DEFAULT ''"
+            )
+        except Exception:
+            pass
         # How many visible messages of each thread long-term memory has already
         # been given, so the session-end pass only sends what is new.
         await self._db.execute("""
@@ -117,6 +126,22 @@ class ConversationStore:
             rows = await cur.fetchall()
         return [r[0] for r in rows]
 
+    async def load_activity(self, thread_id: str) -> list[dict]:
+        """What each turn showed while it ran, lined up with load_inputs
+        ({} for turns saved before this was recorded)."""
+        async with self._db.execute(
+            "SELECT activity FROM inputs WHERE thread = ? ORDER BY id", (thread_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+        out: list[dict] = []
+        for (raw,) in rows:
+            try:
+                data = json.loads(raw) if raw else {}
+            except ValueError:
+                data = {}
+            out.append(data if isinstance(data, dict) else {})
+        return out
+
     async def get_memory_mark(self, thread_id: str) -> int:
         """Visible messages of this thread already handed to long-term memory."""
         async with self._db.execute(
@@ -171,10 +196,20 @@ class ConversationStore:
         )
         await self._db.commit()
 
-    async def record_input(self, thread_id: str, text: str) -> None:
-        """Remember what the user typed this turn (display only, never sent)."""
-        await self._db.execute(
+    async def record_input(self, thread_id: str, text: str) -> int:
+        """Remember what the user typed this turn (display only, never sent).
+        Returns the row id, for record_activity."""
+        cur = await self._db.execute(
             "INSERT INTO inputs (thread, text) VALUES (?, ?)", (thread_id, text)
+        )
+        await self._db.commit()
+        return cur.lastrowid
+
+    async def record_activity(self, input_id: int, activity: dict) -> None:
+        """Remember what the turn showed while it ran (display only, never sent)."""
+        await self._db.execute(
+            "UPDATE inputs SET activity = ? WHERE id = ?",
+            (json.dumps(activity, ensure_ascii=False), input_id),
         )
         await self._db.commit()
 

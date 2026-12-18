@@ -121,3 +121,53 @@ def test_permission_card_is_rendered_for_the_current_width():
         c = _console(w)
         c.print(Padding(Panel(body, width=max(min(w - 4, 110), 20)), (1, 0, 0, 2), expand=False))
         assert max(len(l.rstrip("\n")) for l in c.file.getvalue().split("\n")) <= w - 2
+
+
+def test_background_notes_print_above_an_open_prompt():
+    """A skill saved while the prompt waits must not land on the typing line."""
+    import threading
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    screen = io.StringIO()                     # prompt and console share it
+    c = Console(file=screen, width=80, force_terminal=True, color_system=None)
+    r = Reflow(c)
+    real = sys.stderr
+
+    async def go():
+        with create_pipe_input() as inp, create_app_session(
+            input=inp, output=Vt100_Output(screen, lambda: Size(rows=24, columns=80))
+        ):
+            session = PromptSession(erase_when_done=True)
+
+            async def background():
+                await asyncio.sleep(0.1)
+                inp.send_text("hel")
+                await asyncio.sleep(0.1)
+                mark = len(screen.getvalue())
+                print("[skill saved] my-skill", file=sys.stderr)
+                await asyncio.sleep(0.2)
+                after = screen.getvalue()[mark:]
+                threading.Thread(target=lambda: print("from a thread", file=sys.stderr)).start()
+                await asyncio.sleep(0.2)
+                print("no newline", end="", file=sys.stderr)
+                inp.send_text("lo\r")
+                return after
+
+            task = asyncio.create_task(background())
+            with r.track(session.app):
+                typed = await session.prompt_async("You: ")
+            return typed, await task
+
+    typed, after = asyncio.run(asyncio.wait_for(go(), 10))
+    assert typed == "hello"                    # typing was not disturbed
+    assert sys.stderr is real
+    note = after.index("  [skill saved] my-skill")
+    assert "\x1b[J" in after[:note]            # prompt erased first…
+    assert "You: hel" in after[note:]          # …then repainted below, text kept
+    # Kept in the transcript, so a resize doesn't lose them.
+    assert [str(o[0][0]).strip() for o in r.items] == [
+        "[skill saved] my-skill", "from a thread", "no newline"]

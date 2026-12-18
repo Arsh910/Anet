@@ -139,6 +139,11 @@ orchestration:
   # is big enough to need multi-agent planning. 
   delegate_engine: adaptorch
 
+  # AdaptOrch: step-by-step work whose steps belong to different agents is handed
+  # from one to the next, each on its own model. false = one agent does it all
+  # (fewer tokens, one model).
+  chain_handoff: true
+
   # Main-loop tuning (optional)
   # anet:
   #   max_steps: 40  

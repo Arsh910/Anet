@@ -1,0 +1,456 @@
+<!doctype html>
+<!-- Constellation Garden. To launch: double-click this file. No install, no network needed. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Constellation Garden</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #07131c; color: #f3ead8;
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair;
+    touch-action: none; outline: none; }
+  .intro { position: fixed; left: 0; right: 0; top: 30%; text-align: center; padding: 0 24px;
+    pointer-events: none; transition: opacity 1.2s; }
+  .intro h1 { font-weight: 400; font-size: clamp(34px, 6vw, 68px); line-height: 1.1; margin: 0 0 14px; }
+  .intro p { margin: 0 auto; font-size: 18px; line-height: 1.5; color: #c3cfcd; max-width: 30em; }
+  .planted .intro { opacity: 0; }
+  nav { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: rgba(5, 16, 20, .82); }
+  button { font: inherit; font-size: 16px; color: #f3ead8; background: none; border: 0; border-radius: 8px;
+    min-height: 44px; padding: 0 14px; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { background: rgba(243, 234, 216, .12); }
+  button:focus-visible { outline: 2px solid #f6c89a; outline-offset: -2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  @media (max-width: 420px) { button { padding: 0 9px; font-size: 15px; } }
+</style>
+</head>
+<body>
+<canvas id="sky" tabindex="0" role="application"
+  aria-label="Night sky. Click to plant a star, or use the arrow keys to move and Space to plant."></canvas>
+<div class="intro">
+  <h1>Constellation Garden</h1>
+  <p>Tap the sky to plant a star. Plant others nearby and they will find each other.</p>
+</div>
+<nav aria-label="Garden controls">
+  <button id="play">Play</button>
+  <button id="undo">Undo</button>
+  <button id="sound">Mute</button>
+  <button id="save">Save image</button>
+  <button id="clear">Clear</button>
+</nav>
+<div id="live" class="sr" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const canvas = $("sky"), ctx = canvas.getContext("2d");
+const TAU = Math.PI * 2, KEY = "constellation-garden";
+const MAX_STARS = 240, BLOOM_SIZE = 5, SKY = 0.74; // sky occupies the top 74%
+const COLORS = ["255,240,208", "255,190,140", "245,160,172", "168,226,200", "166,208,240"];
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+let W = 0, H = 0, dpr = 1;
+let stars = [], groups = [], pulses = [], history = [], blooms = new Map();
+let nextId = 1, wave = null, cursor = null, muted = false, nextPulse = 0;
+const now = () => performance.now() / 1000;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const ease = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+
+/* ---------- Storage ---------- */
+function persist() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ muted, stars: stars.map(
+      ({ id, x, y, c, s, links }) => ({ id, x, y, c, s, links })) }));
+  } catch { /* storage can be unavailable; the garden still works */ }
+}
+function restore() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY));
+    if (!d || !Array.isArray(d.stars)) return;
+    muted = !!d.muted;
+    const t = now(), seen = new Set();
+    stars = d.stars.slice(0, MAX_STARS).filter(s =>
+      [s.id, s.x, s.y, s.c, s.s].every(Number.isFinite) && COLORS[s.c] && Array.isArray(s.links)
+    ).map((s, i) => {
+      const links = s.links.filter(l => seen.has(l));
+      seen.add(s.id);
+      return { ...s, links, born: t + i * 0.025, flare: 0 };
+    });
+    nextId = stars.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+  } catch { stars = []; }
+}
+
+/* ---------- Constellations ---------- */
+const NAME_A = ["Sleeping", "Paper", "Lantern", "Wandering", "Quiet", "Copper", "Tidal", "Velvet",
+  "Crooked", "Winter", "Singing", "Salt", "Hollow", "Patient", "Amber", "Distant"];
+const NAME_B = ["Heron", "Orchard", "Fox", "Kite", "Moth", "Harbor", "Thistle", "Whale",
+  "Teacup", "Fern", "Archer", "Swallow", "Key", "Lily", "Hare", "Compass"];
+function nameFor(seed) {
+  const n = Math.floor(seed * 256);
+  return "The " + NAME_A[n >> 4] + " " + NAME_B[n & 15];
+}
+function regroup() {
+  const byId = new Map(stars.map(s => [s.id, s])), near = new Map(stars.map(s => [s.id, []]));
+  for (const s of stars) for (const l of s.links) if (byId.has(l)) {
+    near.get(s.id).push(l); near.get(l).push(s.id);
+  }
+  const seen = new Set(), old = blooms;
+  groups = []; blooms = new Map();
+  for (const s of stars) {
+    if (seen.has(s.id)) continue;
+    const members = [], queue = [s.id];
+    seen.add(s.id);
+    while (queue.length) {
+      const id = queue.pop();
+      members.push(byId.get(id));
+      for (const n of near.get(id)) if (!seen.has(n)) { seen.add(n); queue.push(n); }
+    }
+    const g = { root: s, members, name: nameFor(s.s), bloom: null };
+    if (members.length >= BLOOM_SIZE) {
+      g.bloom = old.has(s.id) ? old.get(s.id) : now();
+      blooms.set(s.id, g.bloom);
+      if (!old.has(s.id)) $("live").textContent = g.name + " has bloomed";
+    }
+    groups.push(g);
+  }
+  pulses = pulses.filter(p => byId.has(p.a.id) && byId.has(p.b.id));
+  document.body.classList.toggle("planted", stars.length > 0);
+  $("undo").disabled = !history.length;
+  $("play").disabled = $("save").disabled = $("clear").disabled = !stars.length;
+}
+function remember() {
+  history.push(stars.slice());
+  if (history.length > 80) history.shift();
+}
+function plant(px, py) {
+  if (stars.length >= MAX_STARS) {
+    $("live").textContent = "The sky is full. Undo or clear to make room.";
+    return;
+  }
+  const x = clamp(px / W, 0.02, 0.98);
+  // A tap on the meadow sends its star up into the open sky.
+  const y = py > H * SKY ? 0.2 + Math.random() * 0.4 : clamp(py / H, 0.03, SKY - 0.03);
+  const reach = clamp(Math.min(W, H) * 0.28, 110, 240);
+  const close = stars.map(s => ({ s, d: Math.hypot((s.x - x) * W, (s.y - y) * H) }))
+    .filter(o => o.d < reach).sort((a, b) => a.d - b.d);
+  const links = close.slice(0, 1).map(o => o.s.id);
+  if (close[1] && close[1].d < reach * 0.75) links.push(close[1].s.id);
+  const star = { id: nextId++, x, y, c: Math.floor(Math.random() * COLORS.length),
+    s: Math.random(), links, born: now(), flare: 1 };
+  stars.push(star);
+  for (const o of close.slice(0, links.length)) sendPulse(star, o.s);
+  chime(star);
+  regroup();
+  persist();
+}
+function sendPulse(a, b, hops = 2) {
+  if (pulses.length < 60) pulses.push({ a, b, t: 0, hops });
+}
+function neighbours(s) {
+  return stars.filter(o => o.links.includes(s.id) || s.links.includes(o.id));
+}
+
+/* ---------- Sound ---------- */
+let audio = null, out = null;
+function wakeAudio() {
+  if (muted) return;
+  try {
+    if (!audio) {
+      audio = new (window.AudioContext || window.webkitAudioContext)();
+      out = audio.createGain(); out.gain.value = 0.5;
+      const limiter = audio.createDynamicsCompressor();
+      const delay = audio.createDelay(1), echo = audio.createGain();
+      delay.delayTime.value = 0.34; echo.gain.value = 0.36;
+      out.connect(limiter); out.connect(delay);
+      delay.connect(echo); echo.connect(delay); echo.connect(limiter);
+      limiter.connect(audio.destination);
+    }
+    if (audio.state === "suspended") audio.resume();
+  } catch { audio = null; }
+}
+function chime(star) {
+  if (muted || !audio) return;
+  const scale = [0, 2, 4, 7, 9]; // major pentatonic: any combination sounds good
+  const step = Math.round((1 - star.y / SKY) * 14);
+  const f = 196 * Math.pow(2, (scale[step % 5] + 12 * Math.floor(step / 5)) / 12);
+  const t = audio.currentTime;
+  for (const [ratio, level, length] of [[1, 0.2, 1.8], [2.01, 0.05, 0.9], [3.98, 0.02, 0.4]]) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f * ratio;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(level, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + length);
+    o.connect(g).connect(out);
+    o.start(t); o.stop(t + length + 0.05);
+  }
+}
+
+/* ---------- Drawing ---------- */
+const glows = COLORS.map(c => {
+  const g = document.createElement("canvas"); g.width = g.height = 128;
+  const x = g.getContext("2d"), r = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, `rgba(${c},.9)`); r.addColorStop(0.12, `rgba(${c},.42)`);
+  r.addColorStop(0.4, `rgba(${c},.1)`); r.addColorStop(1, `rgba(${c},0)`);
+  x.fillStyle = r; x.fillRect(0, 0, 128, 128);
+  return g;
+});
+const backdrop = document.createElement("canvas");
+const hillY = x => H * (0.815 + 0.022 * Math.sin(x / W * 5 + 0.6) + 0.009 * Math.sin(x / W * 13));
+
+function paintBackdrop() {
+  backdrop.width = canvas.width; backdrop.height = canvas.height;
+  const b = backdrop.getContext("2d");
+  b.scale(dpr, dpr);
+  const g = b.createLinearGradient(0, 0, 0, H * 0.84);
+  g.addColorStop(0, "#07131c"); g.addColorStop(0.5, "#0e2a36");
+  g.addColorStop(0.8, "#2d4a4e"); g.addColorStop(1, "#8a6a58");
+  b.fillStyle = g; b.fillRect(0, 0, W, H);
+  let seed = 7;
+  const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < W * H / 4200; i++) {
+    const y = rnd() * rnd() * H * 0.75;
+    b.fillStyle = `rgba(240,236,220,${0.08 + rnd() * 0.3})`;
+    b.beginPath(); b.arc(rnd() * W, y, 0.3 + rnd() * 0.7, 0, TAU); b.fill();
+  }
+  const land = (offset, color, extra) => {
+    b.fillStyle = color; b.beginPath(); b.moveTo(0, H);
+    for (let x = 0; x <= W + 8; x += 8) b.lineTo(x, hillY(x) + offset + extra(x));
+    b.lineTo(W + 8, H); b.fill();
+  };
+  land(-H * 0.035, "#1d383b", x => H * 0.022 * Math.sin(x / W * 8 + 2));
+  land(0, "#0a1d20", () => 0);
+  b.lineWidth = 1;
+  for (let x = 0; x < W; x += 3) { // grass along the ridge
+    const y = hillY(x), h = 4 + rnd() * 10;
+    b.strokeStyle = "#0a1d20"; b.beginPath(); b.moveTo(x, y + 2);
+    b.quadraticCurveTo(x, y - h * 0.5, x + (rnd() - 0.5) * 8, y - h); b.stroke();
+  }
+}
+function resize() {
+  W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  paintBackdrop();
+}
+function place(s, t) {
+  const drift = calm.matches ? 0 : 3;
+  return [s.x * W + Math.sin(t * 0.5 + s.s * 40) * drift, s.y * H + Math.cos(t * 0.4 + s.s * 70) * drift];
+}
+function glow(c, x, y, r, a) {
+  ctx.globalAlpha = clamp(a, 0, 1);
+  ctx.drawImage(glows[c], x - r, y - r, r * 2, r * 2);
+  ctx.globalAlpha = 1;
+}
+function drawFlower(s, t) {
+  const age = t - s.born - 0.7, x = s.x * W;
+  const depth = (s.s * 7) % 1, base = hillY(x) + depth * H * 0.07;
+  if (age < 0) { // a seed of light falls from the new star to the soil
+    const k = clamp((age + 0.7) / 0.7, 0, 1);
+    if (k > 0 && !calm.matches) glow(s.c, x, s.y * H + (base - s.y * H) * k * k, 9, 0.8);
+    return;
+  }
+  const grow = ease(age / 1.8), tall = (H * 0.05 + s.s * H * 0.055) * grow;
+  const sway = calm.matches ? 0 : Math.sin(t * 0.9 + x * 0.01) * 4 * grow;
+  const tx = x + sway + (s.s - 0.5) * 14 * grow, ty = base - tall;
+  ctx.strokeStyle = "#4f8571"; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(x, base); ctx.quadraticCurveTo(x, base - tall * 0.6, tx, ty); ctx.stroke();
+  ctx.fillStyle = "#4f8571";
+  ctx.beginPath(); ctx.ellipse(x + 4 * grow, base - tall * 0.35, 5 * grow, 1.8 * grow, -0.6, 0, TAU); ctx.fill();
+  const open = ease((age - 1) / 1.4) * (1 + s.flare * 0.35);
+  if (open <= 0) return;
+  const petals = 5 + Math.floor(s.s * 4), r = (4 + s.s * 3.5) * open;
+  glow(s.c, tx, ty, r * 4, 0.3 + s.flare * 0.5);
+  ctx.fillStyle = `rgba(${COLORS[s.c]},.86)`;
+  for (let i = 0; i < petals; i++) {
+    const a = i / petals * TAU + s.s * 6;
+    ctx.beginPath();
+    ctx.ellipse(tx + Math.cos(a) * r * 0.7, ty + Math.sin(a) * r * 0.7, r * 0.62, r * 0.3, a, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#5b3a2c"; ctx.beginPath(); ctx.arc(tx, ty, r * 0.26, 0, TAU); ctx.fill();
+}
+function drawBloom(g, t) {
+  const k = ease((t - g.bloom) / 3);
+  let cx = 0, cy = 0, low = 0, spread = 0;
+  for (const s of g.members) { cx += s.x * W; cy += s.y * H; low = Math.max(low, s.y * H); }
+  cx /= g.members.length; cy /= g.members.length;
+  for (const s of g.members) spread += Math.hypot(s.x * W - cx, s.y * H - cy);
+  const radius = clamp(spread / g.members.length * 1.15, 30, Math.min(W, H) * 0.3) * k;
+  const petals = clamp(g.members.length, 5, 12), turn = calm.matches ? 0 : t * 0.05;
+  ctx.lineWidth = 1;
+  for (let ring = 0; ring < 3; ring++) { // counter-rotating rose curves
+    const r = radius * (1 - ring * 0.27), dir = ring % 2 ? -1 : 1;
+    ctx.strokeStyle = `rgba(${COLORS[(g.root.c + ring) % COLORS.length]},${0.26 * k})`;
+    ctx.beginPath();
+    for (let i = 0; i <= 240; i++) {
+      const a = i / 240 * TAU, q = r * (0.35 + 0.65 * Math.abs(Math.cos(a * petals / 2)));
+      ctx.lineTo(cx + Math.cos(a + turn * dir) * q, cy + Math.sin(a + turn * dir) * q);
+    }
+    ctx.stroke();
+  }
+  ctx.font = 'italic 17px "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif';
+  ctx.textAlign = "center";
+  const half = ctx.measureText(g.name).width / 2 + 12;
+  ctx.fillStyle = `rgba(243,234,216,${0.85 * ease((t - g.bloom - 0.8) / 2)})`;
+  ctx.fillText(g.name, clamp(cx, half, Math.max(half, W - half)), low + 32);
+}
+let last = now();
+function step(t, dt) {
+  for (const s of stars) s.flare = Math.max(0, s.flare - dt * 0.9);
+  for (const p of pulses) p.t += dt * 0.9;
+  const done = pulses.filter(p => p.t >= 1);
+  pulses = pulses.filter(p => p.t < 1);
+  for (const p of done) {
+    p.b.flare = Math.max(p.b.flare, 0.6);
+    if (p.hops > 0) {
+      const next = neighbours(p.b).filter(s => s !== p.a);
+      if (next.length) sendPulse(p.b, next[Math.floor(Math.random() * next.length)], p.hops - 1);
+    }
+  }
+  if (t > nextPulse && !calm.matches) {
+    nextPulse = t + 0.5;
+    const s = stars[Math.floor(Math.random() * stars.length)];
+    const n = s ? neighbours(s) : [];
+    if (n.length) sendPulse(s, n[Math.floor(Math.random() * n.length)], 3);
+  }
+  if (wave) {
+    const x = (t - wave.start) / wave.length;
+    for (const s of stars) if (s.x > wave.x && s.x <= x) { s.flare = 1; chime(s); }
+    wave.x = x;
+    if (x > 1.05) stopWave();
+  }
+}
+function draw(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(backdrop, 0, 0);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  for (const s of stars) drawFlower(s, t);
+  if (wave) {
+    const x = wave.x * W, g = ctx.createLinearGradient(x - 130, 0, x + 4, 0);
+    g.addColorStop(0, "rgba(255,226,180,0)"); g.addColorStop(1, "rgba(255,226,180,.14)");
+    ctx.fillStyle = g; ctx.fillRect(x - 130, 0, 134, H);
+  }
+  for (const g of groups) if (g.bloom !== null) drawBloom(g, t);
+
+  const pos = new Map(stars.map(s => [s.id, place(s, t)]));
+  ctx.lineWidth = 1.2; ctx.lineCap = "round";
+  for (const s of stars) for (const l of s.links) {
+    const a = pos.get(l), b = pos.get(s.id), k = ease((t - s.born - 0.15) / 0.9);
+    if (!a || k <= 0) continue;
+    ctx.strokeStyle = `rgba(${COLORS[s.c]},${0.42 + s.flare * 0.3})`;
+    ctx.beginPath(); ctx.moveTo(b[0], b[1]);
+    ctx.lineTo(b[0] + (a[0] - b[0]) * k, b[1] + (a[1] - b[1]) * k); ctx.stroke();
+  }
+  for (const p of pulses) {
+    const a = pos.get(p.a.id), b = pos.get(p.b.id);
+    if (a && b) glow(p.a.c, a[0] + (b[0] - a[0]) * p.t, a[1] + (b[1] - a[1]) * p.t, 11, 0.9);
+  }
+  for (const s of stars) {
+    const age = t - s.born;
+    if (age < 0) continue;
+    const [x, y] = pos.get(s.id), k = ease(age / 0.6);
+    const twinkle = calm.matches ? 1 : 0.88 + 0.12 * Math.sin(t * 2 + s.s * 50);
+    const r = (2 + s.s * 1.8) * k * (1 + s.flare * 0.7);
+    glow(s.c, x, y, r * 10 * twinkle, 0.75 + s.flare * 0.25);
+    ctx.fillStyle = "#fffaf0"; // four-pointed star
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = i * TAU / 8, q = i % 2 ? r * 0.65 : r * 2.1 * twinkle;
+      ctx.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q);
+    }
+    ctx.fill();
+    if (age < 1.2 && !calm.matches) {
+      ctx.strokeStyle = `rgba(${COLORS[s.c]},${0.5 * (1 - age / 1.2)})`;
+      ctx.beginPath(); ctx.arc(x, y, 8 + ease(age / 1.2) * 46, 0, TAU); ctx.stroke();
+    }
+  }
+  if (cursor) {
+    ctx.strokeStyle = "#f6c89a"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(cursor.x, cursor.y, 13, 0, TAU); ctx.stroke();
+  }
+}
+function frame() {
+  const t = now();
+  step(t, Math.min(t - last, 0.05));
+  last = t;
+  draw(t);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- Input ---------- */
+let stroke = null;
+canvas.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || stroke) return;
+  cursor = null;
+  wakeAudio();
+  try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already released */ }
+  stroke = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  remember();
+  plant(e.clientX, e.clientY);
+});
+canvas.addEventListener("pointermove", e => {
+  if (!stroke || e.pointerId !== stroke.id) return;
+  if (Math.hypot(e.clientX - stroke.x, e.clientY - stroke.y) < 75 || e.clientY > H * SKY) return;
+  stroke.x = e.clientX; stroke.y = e.clientY;
+  plant(e.clientX, e.clientY);
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"])
+  canvas.addEventListener(type, e => { if (stroke && e.pointerId === stroke.id) stroke = null; });
+
+canvas.addEventListener("keydown", e => {
+  const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  const go = e.key === " " || e.key === "Enter";
+  if (!move && !go) return;
+  e.preventDefault();
+  if (!cursor) cursor = { x: W / 2, y: H * 0.4 };
+  if (move) {
+    cursor.x = clamp(cursor.x + move[0] * 24, 10, W - 10);
+    cursor.y = clamp(cursor.y + move[1] * 24, 10, H * SKY);
+  } else if (!e.repeat) { wakeAudio(); remember(); plant(cursor.x, cursor.y); }
+});
+canvas.addEventListener("blur", () => { cursor = null; });
+
+function undo() {
+  if (!history.length) return;
+  stars = history.pop();
+  regroup(); persist();
+}
+function stopWave() { wave = null; $("play").textContent = "Play"; }
+$("undo").onclick = undo;
+addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
+});
+$("play").onclick = () => {
+  if (wave) return stopWave();
+  wakeAudio();
+  wave = { start: now(), x: 0, length: clamp(W / 170, 4, 9) };
+  $("play").textContent = "Stop";
+};
+$("clear").onclick = () => { // reversible with Undo
+  remember(); stars = []; stopWave(); regroup(); persist();
+};
+function showSound() { $("sound").textContent = muted ? "Unmute" : "Mute"; }
+$("sound").onclick = () => {
+  muted = !muted;
+  if (out) out.gain.value = muted ? 0 : 0.5;
+  wakeAudio(); showSound(); persist();
+};
+$("save").onclick = () => {
+  const held = cursor;
+  cursor = null; draw(now()); cursor = held;
+  canvas.toBlob(blob => {
+    if (!blob) return;
+    const a = document.createElement("a"), url = URL.createObjectURL(blob);
+    a.href = url; a.download = "constellation-garden.png"; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  });
+};
+
+addEventListener("resize", resize);
+restore(); resize(); regroup(); showSound();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

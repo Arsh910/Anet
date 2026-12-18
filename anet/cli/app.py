@@ -162,6 +162,8 @@ def _check_api_keys() -> None:
 from anet.cli import theme as _theme
 console = Console(theme=_theme.rich_theme())
 
+from anet.cli.diff_view import DiffView, edit_preview, write_preview
+
 # Re-lay out the conversation when the window is resized (see reflow.py).
 from anet.cli.reflow import Reflow as _Reflow
 _reflow = _Reflow(console)
@@ -319,6 +321,24 @@ class _LiveStatus:
             parts.append(Text(tail, style="assistant"))
 
         return Group(*parts)
+
+
+class _TurnLive(Live):
+    """Live that can be stopped for a prompt and started again. Rich keeps the
+    height of the last frame across a stop, so the first frame after a restart
+    erased that many lines above it: the user's message, the approval record."""
+
+    def start(self, refresh: bool = False) -> None:
+        if not self.is_started:
+            self._live_render._shape = None
+            self.vertical_overflow = "ellipsis"     # stop() leaves it "visible"
+        super().start(refresh)
+
+
+def _you_panel(text: str) -> Panel:
+    """The user's message as shown in the chat. Plain text, never markup."""
+    return Panel(Text(text), title="[bold]You[/bold]", title_align="left",
+                 border_style="dim", padding=(0, 1), box=HORIZONTALS)
 
 
 # ── Thinking panel (collapsed block shown after work completes) ───────────────
@@ -711,8 +731,7 @@ async def _read_input(prompt_text: str, cancellable: bool = False, framed: bool 
         if result is _CANCEL:
             return ""
         if framed and result.strip():
-            console.print(Panel(result, title="[bold]You[/bold]", title_align="left",
-                                border_style="dim", padding=(0, 1), box=HORIZONTALS))
+            console.print(_you_panel(result))
         return result
     # fallback: plain input() in executor
     loop = asyncio.get_event_loop()
@@ -761,20 +780,14 @@ def _confirm_view(tool: str, action: str, args: dict):
 
     if tool == "edit_tool":
         path = str(args.get("path") or "?")
-        old, o_more = _clip_lines(args.get("old_string") or "", 5)
-        new, n_more = _clip_lines(args.get("new_string") or "", 5)
-        body = Text()
-        body.append(f"{path}\n", style="bold")
-        for line in old.splitlines():
-            body.append(f"- {line}\n", style="red")
-        if o_more:
-            body.append(f"  … {o_more} more removed\n", style="dim")
-        for line in new.splitlines():
-            body.append(f"+ {line}\n", style="green")
-        if n_more:
-            body.append(f"  … {n_more} more added\n", style="dim")
-        body.rstrip()
-        return "Edit this file?", body, f"edit  {path}"
+        return "Edit this file?", edit_preview(args), f"edit  {path}"
+
+    if tool == "file_tool" and action == "write_file":
+        path = str(args.get("path") or "?")
+        title = ("Create this file?" if not os.path.exists(path) else
+                 "Append to this file?" if args.get("mode") == "append" else
+                 "Overwrite this file?")
+        return title, write_preview(args), f"write file  {path}"
 
     if tool == "file_tool":
         verb = (action or "change").replace("_", " ")
@@ -786,11 +799,6 @@ def _confirm_view(tool: str, action: str, args: dict):
         if src and dst:
             body.append("  →  ", style="dim")
             body.append(str(dst), style="bold")
-        if action == "write_file" and args.get("content"):
-            shown, more = _clip_lines(str(args["content"]), 4)
-            body.append("\n" + shown, style="dim")
-            if more:
-                body.append(f"\n… {more} more lines", style="dim")
         return f"{verb.capitalize()}?", body, f"{verb}  {src or dst or '?'}"
 
     if tool == "download_file":
@@ -2035,13 +2043,14 @@ _HISTORY_TURNS = 10      # turns shown when a session is resumed or switched to
 async def _print_history(store: ConversationStore | None, thread_id: str,
                          max_turns: int = _HISTORY_TURNS) -> None:
     """Show the session's recent turns the way they looked live: the user's
-    message, a dim count of tools used, and the answer panel. Reads the local
-    db only — no model calls, no tokens."""
+    message, the file changes, the thinking steps and the answer panel (older
+    turns have only a count of tools used). Reads the local db only — no model calls, no tokens."""
     if store is None:
         return
     from anet.cli.history_view import build_turns
     try:
-        turns = build_turns(await store.load(thread_id), await store.load_inputs(thread_id))
+        turns = build_turns(await store.load(thread_id), await store.load_inputs(thread_id),
+                            await store.load_activity(thread_id))
     except Exception as exc:
         console.print(f"  [dim]Could not load earlier messages: {exc}[/dim]\n")
         return
@@ -2055,10 +2064,15 @@ async def _print_history(store: ConversationStore | None, thread_id: str,
                       "(not shown)[/dim]\n")
     for t in shown:
         if t["user"]:
-            console.print(Panel(_escape_markup(t["user"]), title="[bold]You[/bold]",
-                                title_align="left", border_style="dim",
-                                padding=(0, 1), box=HORIZONTALS))
-        if t["tools"]:
+            console.print(_you_panel(t["user"]))
+        activity = t.get("activity") or {}
+        for change in activity.get("changes") or []:
+            with contextlib.suppress(Exception):     # one bad row mustn't hide the rest
+                _print_diff(DiffView.from_dict(change))
+        steps = activity.get("steps") or []
+        if len(steps) > 1:
+            console.print(Padding(_thinking_panel(steps), (0, 0, 1, 0)))
+        elif t["tools"]:
             console.print(f"  [dim]used {t['tools']} tool{'s' if t['tools'] != 1 else ''}[/dim]")
         if t["answer"]:
             console.print(Panel(
@@ -2348,27 +2362,19 @@ async def _handle_slash(
 
 # ── Tool generator (/newtool) ─────────────────────────────────────────────────
 
-def _render_diff_panel(text: str) -> None:
-    """Print a colored unified diff (module-level so /newtool can reuse it)."""
-    lines   = text.splitlines()
-    summary = lines[0] if lines else ""
-    diff    = Text()
-    in_diff = False
-    for line in lines[1:]:
-        if line.startswith("---") or line.startswith("+++"):
-            in_diff = True
-            diff.append(line + "\n", style="bold")
-        elif line.startswith("@@"):
-            in_diff = True
-            diff.append(line + "\n", style="cyan")
-        elif line.startswith("+"):
-            diff.append(line + "\n", style="green")
-        elif line.startswith("-"):
-            diff.append(line + "\n", style="red")
-        elif in_diff:
-            diff.append(line + "\n", style="dim")
-    console.print(Panel(diff, title=f"[dim]{summary}[/dim]", border_style="dim",
-                        expand=False, padding=(0, 1)))
+def _print_diff(view: DiffView) -> None:
+    """Print a file change with a blank line on each side. Back-to-back changes
+    share the one between them."""
+    last = _reflow.items[-1][0] if _reflow.items else ()
+    follows_diff = bool(last) and isinstance(getattr(last[0], "renderable", None), DiffView)
+    console.print(Padding(view, (0 if follows_diff else 1, 0, 1, 0)))
+
+
+def _print_file_change(change) -> DiffView:
+    """Show what a tool just did to a file, above the live spinner."""
+    view = DiffView(change.path, change.before, change.after)
+    _print_diff(view)
+    return view
 
 
 async def _run_standalone_agent(agent_def: dict, user_message: str, tool_map: dict,
@@ -2417,11 +2423,11 @@ async def _run_standalone_agent(agent_def: dict, user_message: str, tool_map: di
     from anet.core import shell_session as _shell_session
     _shell_session.reset()            # clear stale shells from the previous turn
     try:
-        with Live(live_status, console=console, refresh_per_second=12, transient=True) as live:
+        with _TurnLive(live_status, console=console, refresh_per_second=12, transient=True) as live:
             s_tk = _status_var.set(on_status)
             t_tk = _token_var.set(lambda _: None)
             c_tk = _confirm_var.set(_make_confirm_fn(live))
-            o_tk = _output_var.set(_render_diff_panel)
+            o_tk = _output_var.set(_print_file_change)
             a_tk = _ask_var.set(_make_ask_fn(live))
             cancel_tk = _cancel_var.set(cancel_event)
             n_tk = _notice_var.set(_make_notice_fn())
@@ -2631,9 +2637,10 @@ async def _chat_turn(
     session_dir = _MEMORY_DIR / config["configurable"]["thread_id"]
     _save_session_title(session_dir, user_input)
     _save_last_session(config["configurable"]["thread_id"])
+    input_id = None
     try:
         # What was typed, for showing this turn when the session is resumed.
-        await store.record_input(config["configurable"]["thread_id"], user_input)
+        input_id = await store.record_input(config["configurable"]["thread_id"], user_input)
     except Exception:
         pass
 
@@ -2652,33 +2659,10 @@ async def _chat_turn(
     def on_status(msg: str) -> None:
         live_status.update(msg)
 
-    def _render_diff(text: str) -> None:
-        """Print a colored unified diff above the live spinner."""
-        # Split summary line from diff body
-        lines   = text.splitlines()
-        summary = lines[0] if lines else ""
-        diff    = Text()
-        in_diff = False
-        for line in lines[1:]:
-            if line.startswith("---") or line.startswith("+++"):
-                in_diff = True
-                diff.append(line + "\n", style="bold")
-            elif line.startswith("@@"):
-                in_diff = True
-                diff.append(line + "\n", style="cyan")
-            elif line.startswith("+"):
-                diff.append(line + "\n", style="green")
-            elif line.startswith("-"):
-                diff.append(line + "\n", style="red")
-            elif in_diff:
-                diff.append(line + "\n", style="dim")
-        console.print(Panel(
-            diff,
-            title=f"[dim]{summary}[/dim]",
-            border_style="dim",
-            expand=False,
-            padding=(0, 1),
-        ))
+    changes: list[dict] = []
+
+    def on_change(change) -> None:
+        changes.append(_print_file_change(change).to_dict())
 
     cancel_event = asyncio.Event()
     stopped = False
@@ -2687,11 +2671,11 @@ async def _chat_turn(
     _shell_session.reset()            # clear stale shells from the previous turn
     _usage = _tokens.begin()          # fresh token accounting for this turn
     try:
-        with Live(live_status, console=console, refresh_per_second=12, transient=True) as live:
+        with _TurnLive(live_status, console=console, refresh_per_second=12, transient=True) as live:
             status_tk  = _status_var.set(on_status)
             token_tk   = _token_var.set(live_status.add_token)   # stream synthesis live
             confirm_tk = _confirm_var.set(_make_confirm_fn(live))
-            output_tk  = _output_var.set(_render_diff)
+            output_tk  = _output_var.set(on_change)
             ask_tk     = _ask_var.set(_make_ask_fn(live))
             cancel_tk  = _cancel_var.set(cancel_event)
             notice_tk  = _notice_var.set(_make_notice_fn())
@@ -2720,6 +2704,12 @@ async def _chat_turn(
     except Exception as exc:
         console.print(f"[red]Error: {exc}[/red]")
         return False
+    finally:
+        # Kept with the typed message so a resumed session can show them again.
+        if input_id is not None and (changes or len(live_status.log) > 1):
+            with contextlib.suppress(Exception):
+                await store.record_activity(
+                    input_id, {"steps": live_status.log, "changes": changes})
 
     if stopped:
         console.print("\n  [yellow]⏹ Stopped.[/yellow] [dim]Back to the prompt.[/dim]\n")

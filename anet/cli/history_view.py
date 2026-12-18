@@ -5,6 +5,7 @@ carries text the user never typed (per-turn skill/memory context, the memory
 check nudge) and a turn is spread over tool calls, tool results and in-between
 assistant steps. This module turns that back into
     [{"user": what was typed, "tools": n, "answer": final reply}, ...]
+plus "activity" (thinking steps, file changes) on turns that recorded it,
 for showing a resumed session. It is pure (no I/O), so it is easy to test.
 """
 
@@ -48,16 +49,19 @@ def strip_context(content: str) -> str:
     return text.strip()
 
 
-def build_turns(messages: list[dict], inputs: list[str] | None = None) -> list[dict]:
+def build_turns(messages: list[dict], inputs: list[str] | None = None,
+                activity: list[dict] | None = None) -> list[dict]:
     """Group stored messages into turns.
 
     `inputs` are the texts the user actually typed, in order (store.load_inputs).
     Each turn's user message ends with its typed text, since context is only ever
     prepended; that suffix match is how a message is paired with its input. A
     message with no match (older rows, or a turn whose input was not recorded)
-    falls back to strip_context.
+    falls back to strip_context. `activity` lines up with `inputs`
+    (store.load_activity) and follows the same pairing.
     """
-    inputs = [t for t in (inputs or []) if t and t.strip()]
+    inputs = [t or "" for t in (inputs or [])]
+    activity = activity or []
     p = 0
     turns: list[dict] = []
     for m in messages:
@@ -66,13 +70,15 @@ def build_turns(messages: list[dict], inputs: list[str] | None = None) -> list[d
         if not isinstance(content, str):
             content = str(content)
         if role == "user" and not _is_internal(content):
-            shown = None
+            shown, extra = None, {}
             for j in range(p, len(inputs)):
-                if content.rstrip().endswith(inputs[j].strip()):
+                if inputs[j].strip() and content.rstrip().endswith(inputs[j].strip()):
                     shown, p = inputs[j].strip(), j + 1
+                    if j < len(activity) and activity[j]:
+                        extra = {"activity": activity[j]}
                     break
             turns.append({"user": shown if shown is not None else strip_context(content),
-                          "tools": 0, "answer": ""})
+                          "tools": 0, "answer": "", **extra})
         elif not turns:
             continue                               # orphan rows before any turn
         elif role == "tool":

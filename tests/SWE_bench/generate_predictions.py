@@ -241,6 +241,15 @@ class Runner:
             return
         from anet.QweenBee.bench import build_agents_and_tools, make_engines
         agents, self.tools = build_agents_and_tools()
+        # Agents carry memory_tool: let them recall, never save or delete.
+        if "memory_tool" in self.tools:
+            recall = self.tools["memory_tool"]["run"]
+
+            async def read_only(args: dict) -> dict:
+                if (args or {}).get("action") not in ("search", "list"):
+                    return {"error": "memory is read-only in this run"}
+                return await recall(args)
+            self.tools["memory_tool"]["run"] = read_only
         if engine == "agent":
             from anet.AnetAgents.agents_config import AGENTS
             pool = {a["name"]: a for a in agents}
@@ -301,6 +310,8 @@ class Runner:
         # count as unresolved and be skipped on the next run instead of retried.
         if failures:
             raise RuntimeError(failures[-1])
+        if reply.lstrip().startswith("[chain failed:"):
+            raise RuntimeError(reply.strip()[:600])
         if usage.calls == 0:
             raise RuntimeError(f"no model call was made: {reply.strip()[:300]}")
         return {
@@ -501,6 +512,8 @@ def main() -> None:
     parser.add_argument("--out", default="",
                         help="predictions file (default: tests/SWE_bench/predictions.<model_name>.jsonl)")
     args = parser.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):      # status lines use → and τ; Windows pipes are cp1252
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     asyncio.run(main_async(args))
 
 

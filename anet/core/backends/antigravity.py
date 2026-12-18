@@ -199,6 +199,14 @@ class _McpServer:
 
 # ── Backend ───────────────────────────────────────────────────────────────────
 
+def _usage(u: dict) -> Usage:
+    """agy's inputTokens leaves out cached tokens (input + cached + output =
+    totalTokens); ANet's Usage.input includes them."""
+    cr, cw = int(u.get("cachedReadTokens") or 0), int(u.get("cachedWriteTokens") or 0)
+    return Usage(input=int(u.get("inputTokens") or 0) + cr + cw,
+                 output=int(u.get("outputTokens") or 0), cache_read=cr, cache_write=cw)
+
+
 class AntigravityBackend(CliBackend):
     name = "antigravity"
     default_cheap_model = "low"          # → gemini-…-low on this account
@@ -381,10 +389,7 @@ class AntigravityBackend(CliBackend):
             }, timeout=_CALL_TIMEOUT)
 
             u = result.get("usage") or {}
-            usage = Usage(input=int(u.get("inputTokens") or 0),
-                          output=int(u.get("outputTokens") or 0),
-                          cache_read=int(u.get("cachedReadTokens") or 0),
-                          cache_write=int(u.get("cachedWriteTokens") or 0))
+            usage = _usage(u)
             # The answer is the last message; earlier ones are preambles to tool calls.
             text = "".join(chunks[order[-1]]).strip() if order else ""
             stop = result.get("stopReason")

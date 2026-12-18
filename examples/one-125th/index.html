@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1/125 of a second, taken apart</title>
+<meta name="description" content="Scroll through a 35 mm rangefinder camera as it comes apart, and follow the light from the lens to the film.">
+<meta name="theme-color" content="#f2b91d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23f2b91d'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23191610' stroke-width='5'/%3E%3C/svg%3E">
+<link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+<noscript><style>.stage canvas,.tool{display:none}.still{display:block;width:100%;max-width:1100px;height:auto}section{background:var(--sbg);color:var(--sink)}.hero{background:none}</style></noscript>
+</head>
+<body>
+<a class="skip" href="#finder" data-to="1">Skip to the first chapter</a>
+<header>
+  <a href="#top" data-to="0">1/125</a>
+  <nav aria-label="Chapters">
+    <a href="#finder" data-to="1">Finder</a>
+    <a href="#glass" data-to="2">Glass</a>
+    <a href="#iris" data-to="3">Iris</a>
+    <a href="#shutter" data-to="4">Shutter</a>
+    <a href="#film" data-to="5">Film</a>
+  </nav>
+</header>
+
+<div class="stage" aria-hidden="true">
+  <div class="numeral">1/125</div>
+  <canvas></canvas>
+  <div class="tag" data-label="dial" data-in="1" data-rise="46"><span>Speed dial</span></div>
+  <div class="tag" data-label="mirror" data-in="1" data-rise="30"><span>Moving mirror</span></div>
+  <div class="tag" data-label="cube" data-in="1" data-rise="30"><span>Half-silvered mirror</span></div>
+  <div class="tag" data-label="e1" data-in="2" data-rise="84"><span>Front element</span></div>
+  <div class="tag" data-label="e2" data-in="2" data-rise="128"><span>Cemented pair</span></div>
+  <div class="tag" data-label="iris" data-in="2" data-rise="84"><span>Iris</span></div>
+  <div class="tag" data-label="e3" data-in="2" data-rise="128"><span>Cemented pair</span></div>
+  <div class="tag" data-label="e4" data-in="2" data-rise="84"><span>Rear element</span></div>
+  <div class="tag" data-label="shell" data-in="5" data-rise="50"><span>Front shell</span></div>
+  <div class="tag" data-label="film" data-in="5" data-rise="64"><span>Film</span></div>
+  <div class="tag" data-label="back" data-in="5" data-rise="36"><span>Back door</span></div>
+  <div class="tag" data-label="iris" data-in="5" data-rise="84"><span>Iris</span></div>
+  <div class="tag" data-label="bezel" data-in="5" data-rise="60"><span>Front ring</span></div>
+</div>
+
+<main>
+  <section class="hero" id="top" data-scene style="--sbg:#f2b91d;--sink:#191610">
+    <div class="copy">
+      <img class="still" src="assets/still-0.webp" width="1440" height="900" alt="A chrome and black 35 mm rangefinder camera.">
+      <h1 tabindex="-1"><span class="sr">1/125 </span>of a second, taken apart</h1>
+      <p>That is how long the shutter opens for an ordinary snapshot on a bright day. Scroll to see what has to happen before it closes.</p>
+    </div>
+  </section>
+
+  <section id="finder" data-scene style="--sbg:#aab9be;--sink:#12171a">
+    <div class="copy">
+      <img class="still" src="assets/still-1.webp" width="1440" height="900" loading="lazy" alt="The top plate lifted to show the mirrors of the rangefinder.">
+      <h2 tabindex="-1">Two windows measure the distance</h2>
+      <p>They sit 58 mm apart, so each sees the subject from a slightly different angle. Mirrors lay one view over the other. Turn the focus ring until they agree and the lens is set.</p>
+      <div class="tool">
+        <svg class="view" viewBox="-150 -94 300 188" role="img" aria-label="View through the finder: a chair, with a second image of it in the centre patch.">
+          <defs><clipPath id="patch"><rect x="-58" y="-34" width="116" height="62" rx="3"/></clipPath></defs>
+          <rect x="-150" y="-94" width="300" height="188" fill="#e4e2da"/><rect x="-150" y="52" width="300" height="42" fill="#b4b0a4"/>
+          <g fill="none" stroke="#1d1c1a" stroke-width="5" stroke-linejoin="round">
+            <path class="chair"/>
+            <g clip-path="url(#patch)"><rect x="-58" y="-34" width="116" height="62" fill="#f5d678" stroke="none" opacity=".75"/><path class="chair" opacity=".62"/><g id="ghost"><path class="chair" opacity=".62"/></g></g>
+          </g>
+          <path d="M-128 -56V-76H-104M104 -76H128V-56M128 56V76H104M-104 76H-128V56" fill="none" stroke="#fff" stroke-width="3"/>
+        </svg>
+        <label for="focus">Focus on the chair</label>
+        <input type="range" id="focus" min="2" max="100" value="35">
+        <div class="ends"><span>0.7 m</span><span>∞</span></div>
+        <output id="focus-out" for="focus"></output>
+      </div>
+    </div>
+  </section>
+
+  <section class="wide" id="glass" data-scene style="--sbg:#131719;--sink:#e6e9e6">
+    <div class="copy">
+      <img class="still" src="assets/still-2.webp" width="1440" height="900" loading="lazy" alt="The lens pulled apart along its axis, with rays of light passing through six glass elements.">
+      <h2 tabindex="-1">Six pieces of glass agree on one point</h2>
+      <p>A single lens focuses each colour at a different depth and smears the corners. So the work is shared. Strong curves near the middle do the bending, and the outer elements keep it gentle.</p>
+      <p>The layout is called a double Gauss: two similar halves facing each other across the iris. Much of the error made by one half is undone by the other.</p>
+    </div>
+  </section>
+
+  <section class="right" id="iris" data-scene style="--sbg:#131719;--sink:#e6e9e6">
+    <div class="copy">
+      <img class="still" src="assets/still-3.webp" width="1440" height="900" loading="lazy" alt="The iris seen from the front, ten steel blades around a round opening.">
+      <h2 tabindex="-1">Ten blades ration the light</h2>
+      <p>Each blade is pinned at one end. Turn the aperture ring and they all swing inwards together, so the hole stays nearly round as it shrinks.</p>
+      <p>The number is a fraction. At f/2 the opening is half the focal length across. At f/16 it is a sixteenth.</p>
+      <div class="tool">
+        <label for="fstop">Aperture</label>
+        <input type="range" id="fstop" min="0" max="6" step="1" value="3">
+        <div class="ends"><span>f/2</span><span>f/16</span></div>
+        <dl><dt>Set to</dt><dd id="f-name"></dd><dt>Opening</dt><dd id="f-mm"></dd><dt>Light, against f/2</dt><dd id="f-light"></dd></dl>
+      </div>
+    </div>
+  </section>
+
+  <section id="shutter" data-scene style="--sbg:#a9211a;--sink:#fbeee6">
+    <div class="copy">
+      <img class="still" src="assets/still-4.webp" width="1440" height="900" loading="lazy" alt="The shutter: two cloth curtains with a bright gap between them.">
+      <h2 tabindex="-1">At 1/125 the shutter is never fully open</h2>
+      <p>Two cloth curtains cross the film in about 17 ms. The first uncovers it and the second chases behind to cover it again. Anything faster than 1/60 is a moving slit.</p>
+      <div class="tool">
+        <fieldset>
+          <legend>Shutter speed</legend>
+          <div class="speeds">
+            <label><input type="radio" name="speed" value="60">1/60</label>
+            <label><input type="radio" name="speed" value="125" checked>1/125</label>
+            <label><input type="radio" name="speed" value="500">1/500</label>
+            <label><input type="radio" name="speed" value="1000">1/1000</label>
+          </div>
+        </fieldset>
+        <dl><dt>Each point is lit for</dt><dd id="open"></dd><dt>Gap between curtains</dt><dd id="slit"></dd></dl>
+        <button id="run" type="button">Run it 100 times slower</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="wide" id="film" data-scene style="--sbg:#aab9be;--sink:#12171a">
+    <div class="copy">
+      <img class="still" src="assets/still-5.webp" width="1440" height="900" loading="lazy" alt="Every part of the camera spread along the path of the light, from front ring to back door.">
+      <h2 tabindex="-1">The picture lands upside down</h2>
+      <p>Light from the top of the scene crosses inside the lens and reaches the bottom of the frame. Nobody minds. You turn the print the right way up without thinking about it.</p>
+      <p>Nothing is visible on the film yet. The light has only altered a few atoms of silver in each crystal. Developer, minutes or months later, does the rest.</p>
+    </div>
+  </section>
+
+  <section class="last" id="release-section" data-scene style="--sbg:#f2b91d;--sink:#191610">
+    <div class="copy">
+      <img class="still" src="assets/still-6.webp" width="1440" height="900" loading="lazy" alt="The camera, back in one piece.">
+      <h2 tabindex="-1">Now at full speed</h2>
+      <p>Distance set, light rationed, curtains wound. Everything you scrolled through fits inside one press.</p>
+      <button id="release" type="button">Press the shutter</button>
+      <p id="after" role="status"></p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>The Ostrel is an invented camera, modelled on the mechanical rangefinders of the 1950s and 60s. It is drawn in code, with no photographs.</p>
+  <a href="garden/">Constellation Garden</a>
+</footer>
+<script src="assets/app.js"></script>
+</body>
+</html>

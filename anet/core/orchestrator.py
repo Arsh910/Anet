@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from anet.core import agent_runner
 from anet.core import deferred_tools as _deferred
+from anet.core import file_changes
 from anet.core.context import on_confirm as _confirm_var, on_output as _output_var, is_cancelled as _is_cancelled
 
 # Safety valve — only fires if the model never stops calling tools.
@@ -124,7 +125,9 @@ async def _run_planned(plan: dict, tool_map: dict) -> None:
     """Execute one planned call, recording the result (or the error) in place."""
     name = plan["resolved"]
     try:
+        snapshot = file_changes.before(name, plan["args"])
         plan["result"] = await tool_map[name]["run"](plan["args"])
+        plan["change"] = file_changes.after(snapshot, plan["result"])
     except Exception as exc:
         print(f"[orchestrator] tool '{name}' raised: {exc}", file=sys.stderr)
         plan["result"] = {"error": str(exc)}
@@ -741,13 +744,11 @@ async def run(
                     "result_key": tool_map[resolved_tool_name].get("result_key", ""),
                 }
 
-            # Emit file diffs to the terminal so the user can see what changed.
-            # Only fires for edit_tool when the result contains a unified diff.
             effective = resolved_tool_name or plan["called"]
-            if effective == "edit_tool" and isinstance(result, dict):
-                res_text = result.get("result", "")
-                if res_text and ("---" in res_text and "+++" in res_text):
-                    _output_var.get()(res_text)
+
+            # Show the user what changed in the file (never part of the result).
+            if plan.get("change") is not None:
+                _output_var.get()(plan["change"])
 
             _prev_failed = isinstance(result, dict) and "error" in result
             result_str = json.dumps(result)

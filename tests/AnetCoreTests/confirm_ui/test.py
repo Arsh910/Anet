@@ -65,6 +65,37 @@ def test_spinner_paused_and_resumed():
     assert live.events == ["stop", "start"]
 
 
+def test_restarted_spinner_erases_nothing_above_it():
+    """Rich remembered the old frame's height across stop/start and wiped the
+    user's message after every approval. Replays the output on a tiny screen."""
+    import io
+    import re
+    from rich.console import Console, Group
+    from rich.text import Text
+    f = io.StringIO()
+    c = Console(file=f, width=60, height=24, force_terminal=True, color_system=None,
+                legacy_windows=False)
+    c.print("my prompt")
+    frame = Group(*[Text(f"step{i}") for i in range(4)])
+    with app._TurnLive(frame, console=c, transient=True, auto_refresh=False) as live:
+        live.refresh()
+        live.stop()
+        c.print("approved")
+        live.start()
+        c.print("diff")
+        live.refresh()
+    c.print("answer")
+    screen, y = [""], 0
+    for tok in re.findall(r"\x1b\[[?0-9;]*[A-Za-z]|\r|\n|[^\x1b\r\n]+", f.getvalue()):
+        if tok == "\n":
+            y += 1
+            if y == len(screen): screen.append("")
+        elif tok == "\x1b[1A": y = max(y - 1, 0)
+        elif tok == "\x1b[2K": screen[y] = ""
+        elif tok[0] not in "\x1b\r": screen[y] += tok
+    assert [l for l in screen if l] == ["my prompt", "approved", "diff", "answer"]
+
+
 def test_card_shows_full_command_and_clips_long_bodies():
     from rich.console import Console
     title, body, short = app._confirm_view("shell_tool", "run", CMD)

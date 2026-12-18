@@ -33,6 +33,18 @@
 
 ---
 
+## Made with ANet
+
+<p align="center">
+  <a href="examples/one-125th/"><img src="ReadmeImages/example-one-125th.webp" alt="A vintage camera coming apart as the page scrolls" width="100%"></a>
+</p>
+
+**[1/125 of a second, taken apart](examples/one-125th/)** is a 3D scroll story about how a camera works. The prompt asked for a website with 3D scroll animation, on any topic, that looked like a professional design team built it. ANet picked the topic, designed it, wrote it and drew the camera in code. Nothing was edited by hand.
+
+See the [prompt, token count and source](examples/one-125th/), or browse [all examples](examples/).
+
+---
+
 ## Setup
 
 ANet runs on your **Claude subscription** by default — no API key. Setup takes about five minutes.

@@ -8,7 +8,8 @@ Used for high-coupling chains where each step builds on the last.
 
 NOTE: the AdaptOrch coordinator no longer routes here — it collapses a chain into
 one agent loop with an ordered plan (see coordinator._run_chain_as_single_loop),
-which keeps the real tool results in context instead of a truncated text handoff.
+which keeps the real tool results in context instead of a truncated text handoff,
+or into one loop per agent when the steps belong to different agents.
 This executor stays as the reference τ_S implementation and for reroute paths and
 other engines that schedule a DAG directly.
 """

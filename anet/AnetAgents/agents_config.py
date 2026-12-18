@@ -99,6 +99,7 @@
     ],
     "toolsets": [],
     "no_common": True,
+    "verifier": True,     # returns a JSON verdict, never an answer for the user
     "max_steps": 2,
     "enabled": True,
 },

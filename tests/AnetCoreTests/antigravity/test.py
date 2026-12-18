@@ -89,6 +89,15 @@ def test_mcp_endpoint_routes_calls_to_the_loop():
     asyncio.run(run())
 
 
+def test_input_includes_cached_tokens():
+    from anet.core.backends.antigravity import _usage
+    raw = {"inputTokens": 11146, "outputTokens": 283, "cachedReadTokens": 2951,
+           "cachedWriteTokens": 0, "thoughtTokens": 159, "totalTokens": 14380}
+    u = _usage(raw)
+    assert u.input + u.output == raw["totalTokens"] and u.cache_read == 2951
+    assert _usage({}).input == 0
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):

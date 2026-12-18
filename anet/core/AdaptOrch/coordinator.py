@@ -15,6 +15,10 @@ One shortcut cuts across phases 4-5: a chain (τ_S, ω=1) or a one-node DAG is
 collapsed into a SINGLE agent loop with an ordered plan. There is no parallelism
 to buy there, and N loops would pay N system prompts and N cold caches to hand
 each step a lossy text summary of the last. See _run_chain_as_single_loop.
+The exception is a chain whose steps belong to DIFFERENT agents: neighbouring
+steps of one agent still share a loop, and the work is handed over where the
+agent changes, so each part runs on the model configured for it. See
+_run_chain_with_handoffs (orchestration.chain_handoff: false turns it off).
 
 Each phase emits an on_status line (shown live in the thinking panel) and the
 routing decision + outcome is logged for the learned-routing dataset. Per-phase
@@ -84,8 +88,14 @@ class AdaptOrchEngine(BaseEngine):
         # and hands each step only a 6k-char TEXT summary of its predecessor
         # instead of the real tool results. One loop with an ordered plan keeps
         # full fidelity and pays the fixed costs once. Same for a one-node DAG:
-        # there is nothing to synthesise.
+        # there is nothing to synthesise. Only a change of agent splits a chain.
         if decision.topology is routermod.Topology.SEQUENTIAL or task_dag.num_nodes == 1:
+            segments = self._chain_segments(task_dag)
+            if len(segments) > 1 and _chain_handoff_enabled():
+                return await self._run_chain_with_handoffs(
+                    store, thread_id, user_input, working_ctx,
+                    segments, decision, decomp.request_class, on_status,
+                )
             return await self._run_chain_as_single_loop(
                 store, thread_id, user_input, working_ctx,
                 task_dag, decision, decomp.request_class, on_status,
@@ -94,6 +104,7 @@ class AdaptOrchEngine(BaseEngine):
         # ── Phase 4 — Execution ───────────────────────────────────────────────
         async def run_subtask(st, prompt: str) -> StepResult:
             agent = self._resolve_agent(st.agent)
+            prompt = _with_request(user_input, prompt)
             try:
                 result = await orchestrator.run(agent, self._tools, prompt, [], on_status)
                 text = (result or {}).get("text", "")
@@ -218,6 +229,82 @@ class AdaptOrchEngine(BaseEngine):
             "result": reply,
         }])
 
+    # ── Chain with handoffs ───────────────────────────────────────────────────
+
+    def _chain_segments(self, task_dag) -> list[tuple[dict, list]]:
+        """The chain in order, as (agent, consecutive subtasks of that agent)."""
+        from anet.core.AdaptOrch.executors import topo_order
+        nodes = {s.id: s for s in task_dag.V}
+        segments: list[tuple[dict, list]] = []
+        for nid in topo_order(task_dag):
+            agent = self._resolve_agent(nodes[nid].agent)
+            if segments and segments[-1][0]["name"] == agent["name"]:
+                segments[-1][1].append(nodes[nid])
+            else:
+                segments.append((agent, [nodes[nid]]))
+        return segments
+
+    async def _run_chain_with_handoffs(
+        self, store, thread_id: str, user_input: str, working_ctx: str,
+        segments: list[tuple[dict, list]], decision, request_class, on_status,
+    ) -> EngineResult:
+        """Run a mixed-agent chain as one loop per segment, passing each
+        segment's reply on to the later ones. The last working segment writes the
+        final answer, so no synthesis call is needed. A verifier after it only
+        reviews that answer; if it objects, the writer gets one correction pass.
+        Stops at the first failure: later steps depend on the missing result."""
+        from anet.core import tokens
+        from anet.core.AdaptOrch import router as routermod
+
+        on_status(f"manager: chain → {len(segments)} handoff segments "
+                  f"({' → '.join(a['name'] for a, _ in segments)})")
+        done: list[dict] = []
+        reply, ok = "", True
+        writer = max((i for i, (a, _) in enumerate(segments) if not a.get("verifier")),
+                     default=len(segments) - 1)
+        for i, (agent, steps) in enumerate(segments):
+            if orchestrator._is_cancelled():
+                reply, ok = reply or "Cancelled.", False
+                break
+            prompt = _handoff_prompt(user_input, working_ctx, done, steps,
+                                     segments[i + 1:] if i < writer else None,
+                                     review=i > writer)
+            tokens.note_handover(sum(len(d["result"][:_HANDOFF_CHARS]) for d in done))
+            on_status(f"manager: segment {i + 1}/{len(segments)} → {agent['name']}")
+            try:
+                result = await orchestrator.run(agent, self._tools, prompt, [], on_status)
+                text = (result or {}).get("text", "") or "Done."
+                done.append({"agent": agent["name"], "status": "ok", "result": text})
+                if i <= writer:
+                    reply = text
+                elif _objects(text):
+                    w = segments[writer][0]
+                    on_status(f"manager: {agent['name']} objected → {w['name']} corrects")
+                    result = await orchestrator.run(w, self._tools, _correction_prompt(
+                        user_input, working_ctx, done), [], on_status)
+                    reply = (result or {}).get("text", "") or reply
+                    done.append({"agent": w["name"], "status": "ok", "result": reply})
+            except Exception as exc:
+                if i > writer:      # the answer exists; only its review failed
+                    on_status(f"manager: review failed ({exc}), keeping the answer")
+                    done.append({"agent": agent["name"], "status": "failed", "result": str(exc)})
+                    break
+                reply, ok = f"[chain failed: {agent['name']}: {exc}]", False
+                done.append({"agent": agent["name"], "status": "failed", "result": reply})
+                break
+
+        usage = tokens.current()
+        routermod.log_route(decision, request_class=request_class, outcome={
+            "method": "chain_handoff",
+            "steps": sum(len(steps) for _, steps in segments),
+            "agents": [a["name"] for a, _ in segments],
+            "success": ok,
+            "tokens": usage.total if usage else None,
+            "tokens_by_stage": dict(usage.by_stage) if usage else None,
+        })
+        await self._persist(store, thread_id, user_input, reply, False)
+        return EngineResult(reply=reply, step_results=done)
+
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def _resolve_agent(self, name: str) -> dict:
@@ -228,3 +315,82 @@ class AdaptOrchEngine(BaseEngine):
         if "code_agent" in self._agent_map:
             return self._agent_map["code_agent"]
         return self._agents[0]
+
+
+# ── Prompt helpers ────────────────────────────────────────────────────────────
+
+def _with_request(user_input: str, prompt: str) -> str:
+    """Put the user's own words in front of a subtask prompt. The planner's
+    one-line description can drop details the agent needs (a file path, a unit,
+    a constraint)."""
+    from anet.core import tokens
+    head = ("## The user's full request (context only: other agents handle the rest; "
+            f"do just the part under \"Your task\")\n{user_input.strip()}\n\n")
+    tokens.note_handover(len(head))
+    return head + prompt
+
+
+_HANDOFF_CHARS = 8000   # how much of each earlier segment's reply is passed on
+
+
+def _chain_handoff_enabled() -> bool:
+    """orchestration.chain_handoff (default true)."""
+    try:
+        from anet.core.config_loader import load
+        return bool(((load() or {}).get("orchestration") or {}).get("chain_handoff", True))
+    except Exception:
+        return True
+
+
+def _objects(verdict: str) -> bool:
+    """Did a verifier find something to fix? Only a clear partial/failure counts."""
+    import re
+    m = re.search(r'"status"\s*:\s*"(\w+)"', verdict or "")
+    return bool(m) and m.group(1).lower() in ("partial", "failure")
+
+
+def _handoff_context(user_input: str, working_ctx: str, done: list[dict]) -> list[str]:
+    parts: list[str] = []
+    if working_ctx.strip():
+        parts.append(f"## Shared context\n{working_ctx.strip()}")
+    parts.append(f"## The user's full request\n{user_input.strip()}")
+    for d in done:
+        text = d["result"].strip()
+        if len(text) > _HANDOFF_CHARS:
+            text = text[:_HANDOFF_CHARS] + "\n[... cut]"
+        parts.append(f"## Already done by {d['agent']}\n{text}")
+    return parts
+
+
+def _correction_prompt(user_input: str, working_ctx: str, done: list[dict]) -> str:
+    return "\n\n".join(_handoff_context(user_input, working_ctx, done) + [
+        "## Your steps\nThe last block above is a review of your answer. Fix what it is right "
+        "about; ignore points that are wrong or not part of the request. Then write the "
+        "complete final reply to the user's request, in the format they asked for. Do not "
+        "mention the review. The user sees only that reply."])
+
+
+def _handoff_prompt(user_input: str, working_ctx: str, done: list[dict],
+                    steps: list, upcoming: list | None, review: bool = False) -> str:
+    """Prompt for one segment. `upcoming` is the rest of the chain, or None for
+    the segment that answers the user. `review`: a verifier judging that answer."""
+    parts = _handoff_context(user_input, working_ctx, done)
+    if review:
+        parts.append("## Your task\nJudge whether the last block above is a correct and "
+                     "complete reply to the user's request, using the evidence in the other blocks.")
+        return "\n\n".join(parts)
+    parts.append("## Your steps\n" + "\n".join(
+        f"{n}. {s.description.strip()}" for n, s in enumerate(steps, 1)))
+    if upcoming:
+        rest = "\n".join(f"- {a['name']}: {s.description.strip()}"
+                         for a, ss in upcoming for s in ss)
+        parts.append(
+            "Do only your steps. Other agents then continue with:\n" + rest + "\n"
+            "They see only your final reply, so put in it everything they need: exact "
+            "values, sources, full file paths, and anything uncertain. Be concise.")
+    else:
+        parts.append(
+            "You write the answer: do your steps, building on the work above instead "
+            "of repeating it. Then write the complete final reply to the user's request, "
+            "in the format they asked for. The user sees only that reply.")
+    return "\n\n".join(parts)

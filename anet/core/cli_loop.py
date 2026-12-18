@@ -20,6 +20,7 @@ import sys
 import uuid
 from typing import Callable
 
+from anet.core import file_changes
 from anet.core.context import (
     is_cancelled as _is_cancelled,
     on_confirm as _confirm_var,
@@ -116,12 +117,13 @@ async def run(agent: dict, tool_map: dict, messages: list[dict], user_message: s
 
         result: object
         declined = False
+        change = None
         if tool_name is None:
             on_status(f"[warning] unknown tool '{called_name}' — skipping")
             result = {"error": f"Tool '{called_name}' is not available."}
         else:
             async def execute():
-                nonlocal declined
+                nonlocal declined, change
                 if orch._needs_confirm(tool_name, args):
                     allowed = await _confirm_var.get()(tool_name, args.get("action", "run"), args)
                     if not allowed:
@@ -129,7 +131,10 @@ async def run(agent: dict, tool_map: dict, messages: list[dict], user_message: s
                         declined = True
                         return {"error": f"User declined action '{args.get('action', tool_name)}'."}
                 try:
-                    return await tool_map[tool_name]["run"](args)
+                    snapshot = file_changes.before(tool_name, args)
+                    out = await tool_map[tool_name]["run"](args)
+                    change = file_changes.after(snapshot, out)
+                    return out
                 except Exception as exc:
                     print(f"[cli_loop] tool '{tool_name}' raised: {exc}", file=sys.stderr)
                     return {"error": str(exc)}
@@ -143,10 +148,8 @@ async def run(agent: dict, tool_map: dict, messages: list[dict], user_message: s
         failed = isinstance(result, dict) and "error" in result
         prev["failed"] = failed and not declined
 
-        if tool_name == "edit_tool" and isinstance(result, dict):
-            res_text = result.get("result", "")
-            if res_text and "---" in res_text and "+++" in res_text:
-                _output_var.get()(res_text)
+        if change is not None:
+            _output_var.get()(change)
 
         result_str = json.dumps(result, default=str)
         if (offload_min > 0 and len(result_str) > offload_min and not failed

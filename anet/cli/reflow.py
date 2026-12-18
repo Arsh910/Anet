@@ -18,11 +18,62 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 from typing import Callable
 
 from rich.control import Control
+from rich.text import Text
 
 _CLEAR_ALL = "\x1b[H\x1b[2J\x1b[3J"   # home, clear screen, clear scrollback
+
+
+class _NotesAbove:
+    """Stands in for sys.stderr while a prompt or menu is on screen.
+
+    Background work (saving a skill, the curator) reports on stderr whenever it
+    finishes. Written straight to the terminal, that lands on the line being
+    typed. Here each finished line is printed above the prompt instead, and the
+    prompt repaints below it. Only stderr is replaced: replay() needs stdout."""
+
+    def __init__(self, console, stream, loop) -> None:
+        self._console = console
+        self._stream = stream
+        self._loop = loop
+        self._partial = ""
+        self._lines: list[str] = []
+
+    def write(self, data: str) -> int:
+        *done, self._partial = (self._partial + data).split("\n")
+        done = [line for line in done if line.strip()]
+        if done:
+            self._lines.extend(done)
+            # May be called from any thread; the terminal belongs to the loop's.
+            with contextlib.suppress(RuntimeError):      # loop already closed
+                self._loop.call_soon_threadsafe(self._show)
+        return len(data)
+
+    def flush(self) -> None:
+        pass                                  # shown a whole line at a time
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def _show(self) -> None:
+        if self._lines:
+            from prompt_toolkit.application import run_in_terminal
+            run_in_terminal(self.drain)
+
+    def drain(self) -> None:
+        lines, self._lines = self._lines, []
+        for line in lines:
+            self._console.print(Text(f"  {line}", style="dim"))
+
+    def close(self) -> None:
+        """The prompt is gone: print whatever it didn't get to."""
+        if self._partial.strip():
+            self._lines.append(self._partial)
+        self._partial = ""
+        self.drain()
 
 
 class Reflow:
@@ -86,11 +137,16 @@ class Reflow:
     def track(self, app):
         """Mark a prompt_toolkit app (chat prompt, menu) as owning the screen.
         prompt_toolkit's own "current app" is per-task, so the watcher can't
-        see it — callers register here instead."""
+        see it — callers register here instead. Until it closes, stderr notes
+        from background work are printed above it (see _NotesAbove)."""
         self._apps.append(app)
+        stderr = sys.stderr
+        notes = sys.stderr = _NotesAbove(self.console, stderr, asyncio.get_running_loop())
         try:
             yield
         finally:
+            sys.stderr = stderr
+            notes.close()
             with contextlib.suppress(ValueError):
                 self._apps.remove(app)
 
